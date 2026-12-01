@@ -119,13 +119,16 @@ const tests: Record<string, () => Promise<void>> = {
 	async persistence() {
 		const m = await create("e2e-persist");
 		await exec(m.id, "echo persisted > /root/keep.txt && sync");
+		const [inst, installMs] = await timed(() => exec(m.id, "apk add -q jq 2>&1; jq --version"));
+		check("guest network installs a package", inst.exitCode === 0 && inst.stdout.includes("jq-"), inst.stdout.trim().slice(-80));
 		const cp = await checkpoint(m.id, "after write");
 		const [, restartMs] = await timed(() => api<Info>("POST", `/v1/machines/${m.id}/restart`));
-		const r = await exec(m.id, "cat /root/keep.txt");
-		check("file survives a restart", r.stdout.trim() === "persisted");
+		const r = await exec(m.id, "cat /root/keep.txt; jq --version");
+		check("file survives a restart", r.stdout.startsWith("persisted\n"));
+		check("installed package survives a restart", r.stdout.includes("jq-"));
 		const info = await api<Info>("GET", `/v1/machines/${m.id}`);
 		check("restart resumes the latest checkpoint", info.head === cp.id, `${info.head} vs ${cp.id}`);
-		report.persistence = { restartRestoreMs: restartMs };
+		report.persistence = { restartRestoreMs: restartMs, apkAddMs: installMs };
 		await api("DELETE", `/v1/machines/${m.id}`);
 	},
 

@@ -54,6 +54,7 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `terminal.open` | Machine | |
 | `diff.done`, `diff.script` | helper Machine | `diff.script` when the helper's shell failed or found nothing |
 | `disk.error` | Machine | a block request failed |
+| `net.error` | Machine | a guest TCP connection could not open (port only, no host) |
 | `machine.exited` | Machine | the kernel ended (kernel panic, wasm trap) |
 | `gc.run`, `gc.shared` | Machine, cron | manifests and chunks deleted |
 

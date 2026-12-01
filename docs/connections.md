@@ -117,4 +117,6 @@ checkpoint, created_ms, expires_ms)`.
 - Host command `bs-prompt` (SDK `commands`, `/run/kw/bin`): called from PS1.
 - Snapshot/restore through the patched SDK: `snapshot({ liveMemory, commit,
   hold })` and `restore: { memoryBytes, fillMemory }`.
-- No network device.
+- Network: kwnet with the SDK's NetStack (DHCP gives 10.0.2.15); guest TCP
+  -> `cloudflare:sockets connect()` from the DO, guest DNS -> DoH GET
+  `https://cloudflare-dns.com/dns-query?type=A`.

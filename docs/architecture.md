@@ -161,4 +161,8 @@ shares and open transfers; others older than 1 h are deleted.
 - **R2 as the shared tier, on demand.** Chunks reach R2 only when a branch,
   share or diff needs them, deduped across machines; uploading every chunk
   as it is made would cost Class A writes for history nobody shares.
-- **Networking off.** The guest has no network device; see README, Limits.
+- **Network through the object.** `packages/worker/src/net.ts` gives the
+  SDK's user-mode TCP/IP stack a backend: TCP via `cloudflare:sockets`, DNS
+  via DNS-over-HTTPS. unkernel restores a snapshot only onto the devices it
+  had, so a restore attaches the network only when the checkpoint has one
+  (checkpoints from before the network existed cold-boot instead).

@@ -12,6 +12,7 @@ import { DEFAULT_RETENTION } from "@backspin/core/retention";
 import type { Env } from "./env.ts";
 import { IMAGE, ImageDisk, distroBytes } from "./image.ts";
 import { DEFAULT_MEMORY_MIB, DISK_CHUNK, MEMORY_CHUNK, dataDiskTemplate, startKernel, type Vm } from "./kernel.ts";
+import { socketsBackend } from "./net.ts";
 import { OpQueue } from "./queue.ts";
 import { r2ChunkStore } from "./r2-chunks.ts";
 import { attachTerminal } from "./terminal.ts";
@@ -206,6 +207,7 @@ export class Machine extends DurableObject<Env> {
 		const distro = new ImageDisk(image, IMAGE.sha256.slice(0, 16));
 		const target = this.store.getMeta("restore_target") || this.head();
 		const manifest = target ? this.store.getManifest(target) : null;
+		const net = socketsBackend((msg) => log.log("net.error", { error: msg }, "warn"));
 		const common = {
 			memoryMiB: cfg.memoryMiB,
 			distro: distro as never,
@@ -214,13 +216,15 @@ export class Machine extends DurableObject<Env> {
 		};
 		const t0 = performance.now();
 		if (manifest) {
-			const host = JSON.parse(manifest.host) as { monotonicMs?: number };
+			const host = JSON.parse(manifest.host) as { monotonicMs?: number; devices?: { network?: unknown } };
 			this.store.setMeta("mono0", String((host.monotonicMs ?? 0) - manifest.uptimeMs));
 			await this.chunks.hydrate(manifest.memory.hashes.filter((h) => h !== ZERO_HASH));
 			this.store.replaceHead(manifest.disk.entries);
 			this.disk = this.makeDisk(tpl, new Map(manifest.disk.entries), manifest.disk.gen);
 			try {
-				this.vm = await startKernel({ ...common, restore: restorableSnapshot(this.store, manifest) as never, disks: [this.disk as never] });
+				// unkernel restores only onto the devices the snapshot had; older checkpoints have no network.
+				const withNet = host.devices?.network !== undefined ? { net } : {};
+				this.vm = await startKernel({ ...common, ...withNet, restore: restorableSnapshot(this.store, manifest) as never, disks: [this.disk as never] });
 				this.store.setMeta("head", manifest.id);
 				this.store.setMeta("restore_target", "");
 				this.forgetJobsAfter(manifest.createdMs);
@@ -230,13 +234,13 @@ export class Machine extends DurableObject<Env> {
 				log.log("machine.restore_failed", { checkpoint: manifest.id, error: String(e) }, "warn");
 				this.disk = this.makeDisk(tpl, new Map(manifest.disk.entries), manifest.disk.gen);
 				this.store.setMeta("mono0", String(performance.now()));
-				this.vm = await startKernel({ ...common, disks: [this.disk as never] });
+				this.vm = await startKernel({ ...common, net, disks: [this.disk as never] });
 				await this.waitReady();
 			}
 		} else {
 			this.disk = this.makeDisk(tpl, this.store.headMap(), Number(this.store.getMeta("disk_gen") ?? "0"));
 			this.store.setMeta("mono0", String(performance.now()));
-			this.vm = await startKernel({ ...common, disks: [this.disk as never] });
+			this.vm = await startKernel({ ...common, net, disks: [this.disk as never] });
 			await this.waitReady();
 			log.log("machine.boot", { memoryMiB: cfg.memoryMiB });
 		}
