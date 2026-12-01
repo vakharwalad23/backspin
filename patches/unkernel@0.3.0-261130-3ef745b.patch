@@ -1,8 +1,8 @@
 diff --git a/dist/_chunks/core.mjs b/dist/_chunks/core.mjs
-index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5e030f0b7395a65965981aad3e077514f5bccbd9a81dfff710f2dee4d 100644
+index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372bad741dc668ab2fda96f8f49ce2c541de9021f845b070b3907a0553cc 100644
 --- a/dist/_chunks/core.mjs
 +++ b/dist/_chunks/core.mjs
-@@ -19735,11 +19735,22 @@ function dropStack(resumers, task) {
+@@ -19735,11 +19735,23 @@ function dropStack(resumers, task) {
  function realtimeNs() {
  	return BigInt(Date.now()) * 1000000n;
  }
@@ -11,11 +11,12 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
 +	return workerd ??= globalThis.navigator?.userAgent === "Cloudflare-Workers";
 +}
 +const WORKERD_CLOCK_STEP_MS = .05;
++const WORKERD_CLOCK_MAX_LEAD_MS = 50;
 +let guestClockLast = 0;
 +function guestNowMs() {
 +	const real = performance.now();
 +	if (!isWorkerd()) return real;
-+	return guestClockLast = Math.max(guestClockLast + WORKERD_CLOCK_STEP_MS, real);
++	return guestClockLast = Math.max(guestClockLast, Math.min(Math.max(guestClockLast + WORKERD_CLOCK_STEP_MS, real), real + WORKERD_CLOCK_MAX_LEAD_MS));
 +}
  let shortWaitWord;
  const SHORT_WAIT_MS = 4;
@@ -26,7 +27,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
  	} catch {
  		shortWaitWord = null;
  	}
-@@ -19749,7 +19760,9 @@ function shortWait(done, ms) {
+@@ -19749,7 +19761,9 @@ function shortWait(done, ms) {
  }
  let yieldChannel;
  const yieldWaiters = [];
@@ -36,7 +37,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
  	if (typeof setImmediate === "function") return new Promise((r) => setImmediate(r));
  	if (!yieldChannel) {
  		const ch = new MessageChannel();
-@@ -19796,7 +19809,7 @@ var WasiHost = class {
+@@ -19796,7 +19810,7 @@ var WasiHost = class {
  		this.u8Cache = null;
  	}
  	monotonicMs() {
@@ -45,7 +46,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
  	}
  	clockNs(id) {
  		return id === CLOCK_REALTIME ? realtimeNs() : BigInt(Math.round(this.monotonicMs() * 1e6));
-@@ -19947,7 +19960,7 @@ var WasiHost = class {
+@@ -19947,7 +19961,7 @@ var WasiHost = class {
  				if (id > CLOCK_THREAD_CPUTIME) return ERRNO.INVAL;
  				const p = k.poller;
  				if (p !== null) p.poll();
@@ -54,7 +55,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
  				dv.setUint32(time, ns >>> 0, true);
  				dv.setUint32(time + 4, Math.floor(ns / 4294967296), true);
  				return ERRNO.SUCCESS;
-@@ -22612,7 +22625,8 @@ var Kernel = class Kernel {
+@@ -22612,7 +22626,8 @@ var Kernel = class Kernel {
  			});
  		});
  	}
@@ -64,7 +65,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
  		if (this.irqAddr === void 0 || this.result) return Promise.reject(/* @__PURE__ */ new Error("snapshot: the kernel is not running"));
  		if (this.snapshotWaiter || this.snapshotHeld) return Promise.reject(/* @__PURE__ */ new Error("snapshot: one is in progress"));
  		if (commit !== void 0 && typeof commit !== "function") return Promise.reject(/* @__PURE__ */ new TypeError("snapshot: commit must be a function"));
-@@ -22637,7 +22651,8 @@ var Kernel = class Kernel {
+@@ -22637,7 +22652,8 @@ var Kernel = class Kernel {
  			stop: stop || !!commit,
  			commit,
  			commitTimeoutMs: Math.max(0, Number(commitTimeoutMs) || 0),
@@ -74,7 +75,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
  		});
  		this.setIrqBits(256 | (dropCaches ? 2048 : 0));
  		this.wake();
-@@ -22648,11 +22663,12 @@ var Kernel = class Kernel {
+@@ -22648,11 +22664,12 @@ var Kernel = class Kernel {
  		if (!this.exports?.kw_resume) throw new Error("snapshot: this kernel cannot resume one (no kw_resume)");
  		if (s.fingerprint !== this.fingerprint) throw new Error(`snapshot: saved by another kernel build ("${s.fingerprint}", this one is "${this.fingerprint}")`);
  		const end = this.exports._end;
@@ -89,7 +90,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
  		this.restoreDevices(s.devices ?? {});
  	}
  	devicesPresent() {
-@@ -22735,7 +22751,11 @@ var Kernel = class Kernel {
+@@ -22735,7 +22752,11 @@ var Kernel = class Kernel {
  			fingerprint: this.fingerprint,
  			cpus: this.cpus,
  			memory64: this.memory64,
@@ -102,7 +103,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
  			monotonicMs: this.wasi.monotonicMs(),
  			consoleSize: this.consoleSize,
  			input,
-@@ -22944,7 +22964,7 @@ var Kernel = class Kernel {
+@@ -22944,7 +22965,7 @@ var Kernel = class Kernel {
  			const why = snapshotCpuMismatch(restore, this.cpus) ?? snapshotDiskMismatch(restore.disks ?? [], this.block.disks) ?? snapshotDeviceMismatch(restore.devices ?? {}, this.devicesPresent(), this.opts.net?.mac) ?? (this.camera.enabled ? this.camera.restoreMismatch(restore.devices?.camera) : null);
  			if (why) throw new Error(`snapshot: ${why}`);
  		}
@@ -111,7 +112,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5
  		const bundled = bundledBoot(module);
  		const initrd = restore ? null : this.opts.initrd === void 0 ? bundled.initrd : this.opts.initrd;
  		const cmdline = this.opts.cmdline ?? bundled.cmdline ?? "";
-@@ -22953,7 +22973,7 @@ var Kernel = class Kernel {
+@@ -22953,7 +22974,7 @@ var Kernel = class Kernel {
  		this.memory64 = restore ? restore.memory64 : guessed ? moduleIsMemory64(module) : !!this.opts.memory64;
  		this.sharedMemory = moduleIsSharedMemory(module);
  		if (restore) {

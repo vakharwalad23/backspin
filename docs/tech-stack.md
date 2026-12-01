@@ -35,7 +35,10 @@ follow ivarvong/unkernel's fork (MIT), re-done against the npm build.
    the request's I/O context and the guest stays parked.
 3. Guest monotonic clock steps 0.05 ms per read in workerd, where
    `performance.now()` moves only at I/O; without it guest timers never
-   expire while the guest computes.
+   expire while the guest computes. Its lead over the host clock is capped
+   at 50 ms (above the kernel's 20 ms yield threshold): uncapped, a busy
+   guest built a lead that then stretched every `sleep` (a 1 s loop ran at
+   half speed).
 4. Yield to the event loop through `setTimeout` in workerd (every 4th
    waits 1 ms so the loop polls I/O); `setImmediate` starves timers and
    storage confirmations.
