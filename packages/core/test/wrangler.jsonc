@@ -1,0 +1,7 @@
+{
+  "name": "backspin-core-test",
+  "main": "worker-entry.ts",
+  "compatibility_date": "2026-11-23",
+  "durable_objects": { "bindings": [{ "name": "SQLT", "class_name": "SqlTestObject" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SqlTestObject"] }]
+}

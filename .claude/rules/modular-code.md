@@ -1,8 +1,10 @@
 # Modular code
 
 - One package per boundary: `core` is runtime-agnostic and imports no
-  Cloudflare, Node or browser API; adapters live in `worker` (Cloudflare)
-  and `core/node` test adapters (Node).
+  Cloudflare, Node or browser API, except its thin storage adapters in
+  `core/src/node` (node:sqlite, filesystem) and `core/src/cloudflare`
+  (structural, no runtime import). Bindings and Durable Objects live in
+  `worker`.
 - Storage and chunk stores sit behind the interfaces in
   `packages/core/src/storage.ts`; new backends implement them, callers
   never reach past them.

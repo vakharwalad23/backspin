@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["es2023", "dom"],
+    "types": ["node"],
+    "paths": { "#harness": ["./test/harness-node.ts"] }
+  },
+  "include": ["src", "test", "vitest.config.ts"],
+  "exclude": ["test/harness-workers.ts", "test/worker-entry.ts"]
+}
