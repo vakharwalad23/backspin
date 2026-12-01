@@ -72,3 +72,16 @@ describe("checkpoint", () => {
 		});
 	}));
 });
+
+describe("churn", () => {
+	it("counts changed units per chunk size", async () => {
+		const { pageFingerprints, churnBySize } = await import("../src/churn.ts");
+		const mem = new Uint8Array(64 * 4096);
+		const a = pageFingerprints(mem);
+		mem[5 * 4096] = 1;
+		mem[40 * 4096 + 7] = 1;
+		const b = pageFingerprints(mem);
+		expect(churnBySize(a, b)).toEqual({ "4k": 2, "16k": 2, "64k": 2, "256k": 1 });
+		expect(churnBySize(b, b)["4k"]).toBe(0);
+	});
+});
