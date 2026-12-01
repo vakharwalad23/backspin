@@ -1,0 +1,110 @@
+import { withSql } from "#harness";
+import { describe, expect, it } from "vitest";
+import { ChunkSource } from "../src/chunks.ts";
+import { ChunkedDisk, sparseTemplate } from "../src/disk.ts";
+import { MachineStore } from "../src/machine-store.ts";
+
+const CS = 65536;
+
+function open(store: MachineStore, map = store.headMap(), gen = 0) {
+	const template = sparseTemplate(new Map([[0, new Uint8Array(4096).fill(7)]]), 4096, CS);
+	return new ChunkedDisk({ name: "data", identity: "data", size: 64 * CS, chunkSize: CS, template, store, chunks: new ChunkSource(store), map, gen });
+}
+
+function read(d: ChunkedDisk, off: number, len: number): Promise<Uint8Array> {
+	const out = new Uint8Array(len);
+	return Promise.resolve(d.read(off, [out])).then(() => out);
+}
+
+describe("ChunkedDisk", () => {
+	it("reads the template where nothing was written", () => withSql(async (sql) => {
+		const d = open(new MachineStore(sql));
+		expect((await read(d, 0, 8))[0]).toBe(7);
+		expect((await read(d, 4096, 8))[0]).toBe(0);
+	}));
+
+	it("writes across chunk boundaries and scattered views", () => withSql(async (sql) => {
+		const d = open(new MachineStore(sql));
+		const a = new Uint8Array(100).fill(1), b = new Uint8Array(100).fill(2);
+		await d.write(CS - 100, [a, b]);
+		const back = await read(d, CS - 100, 200);
+		expect(back.subarray(0, 100).every((x) => x === 1)).toBe(true);
+		expect(back.subarray(100).every((x) => x === 2)).toBe(true);
+		const v1 = new Uint8Array(150), v2 = new Uint8Array(50);
+		await d.read(CS - 100, [v1, v2]);
+		expect(v1[99]).toBe(1);
+		expect(v1[100]).toBe(2);
+		expect(v2[49]).toBe(2);
+	}));
+
+	it("persists on flush and reopens from the stored map", () => withSql(async (sql) => {
+		const store = new MachineStore(sql);
+		const d = open(store);
+		await d.write(3 * CS + 5, [new Uint8Array([9, 9, 9])]);
+		await d.write(10 * CS, [new Uint8Array(CS)]);
+		await d.flush();
+		expect(store.headMap().size).toBe(2);
+		const again = open(store);
+		expect([...(await read(again, 3 * CS + 4, 5))]).toEqual([0, 9, 9, 9, 0]);
+		expect(store.chunkTotals().count).toBe(1);
+	}));
+
+	it("dedupes identical chunks", () => withSql(async (sql) => {
+		const store = new MachineStore(sql);
+		const d = open(store);
+		const page = new Uint8Array(CS).fill(3);
+		for (let i = 0; i < 5; i++) await d.write(i * CS, [page]);
+		await d.flush();
+		expect(store.chunkTotals().count).toBe(1);
+	}));
+
+	it("starts a new generation on the first write after a seal", () => withSql(async (sql) => {
+		const store = new MachineStore(sql);
+		const d = open(store);
+		const g0 = d.gen;
+		await d.write(0, [new Uint8Array([1])]);
+		const g1 = d.gen;
+		expect(g1).toBeGreaterThan(g0);
+		await d.write(1, [new Uint8Array([1])]);
+		expect(d.gen).toBe(g1);
+		const { state, done } = d.snapshotSeal();
+		await done;
+		expect(state.gen).toBe(g1);
+		await d.write(2, [new Uint8Array([1])]);
+		expect(d.gen).toBeGreaterThan(g1);
+	}));
+
+	it("keeps content written during a flush", () => withSql(async (sql) => {
+		const store = new MachineStore(sql);
+		const d = open(store);
+		await d.write(0, [new Uint8Array([1])]);
+		const f = d.flush();
+		await d.write(1, [new Uint8Array([2])]);
+		await f;
+		expect([...(await read(d, 0, 2))]).toEqual([1, 2]);
+		await d.flush();
+		expect([...(await read(open(store), 0, 2))]).toEqual([1, 2]);
+	}));
+
+	it("signals flush completion by sequence", () => withSql(async (sql) => {
+		const d = open(new MachineStore(sql));
+		const mark = d.flushSeq;
+		const waited = d.whenFlushed(mark);
+		await d.write(0, [new Uint8Array([1])]);
+		await d.flush();
+		await waited;
+		expect(d.flushSeq).toBe(mark + 1);
+	}));
+
+	it("discard reads back as zeros", () => withSql(async (sql) => {
+		const d = open(new MachineStore(sql));
+		await d.discard(0, 4096);
+		expect((await read(d, 0, 4))[0]).toBe(0);
+	}));
+
+	it("refuses writes when read-only", () => withSql(async (sql) => {
+		const store = new MachineStore(sql);
+		const d = new ChunkedDisk({ name: "ro", identity: "ro", size: CS, chunkSize: CS, template: () => null, store, chunks: new ChunkSource(store), map: new Map(), gen: 0, readOnly: true });
+		expect(() => d.write(0, [new Uint8Array(1)])).toThrow(/read-only/);
+	}));
+});
