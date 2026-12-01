@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>backspin</title>
+<link rel="stylesheet" href="/xterm.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <strong class="logo">backspin</strong>
+  <span class="tag">time travel for running Linux machines</span>
+  <form id="keyform" class="key">
+    <input id="key" type="password" placeholder="API key (bsk_...)" autocomplete="off" aria-label="API key">
+    <button type="submit">Use key</button>
+  </form>
+</header>
+<main>
+  <aside>
+    <div class="row"><h2>Machines</h2><button id="new">New</button></div>
+    <ul id="machines" aria-label="Machines"></ul>
+  </aside>
+  <section id="detail" hidden>
+    <div class="row">
+      <h2 id="title"></h2>
+      <span id="state" class="pill"></span>
+      <span class="spacer"></span>
+      <button id="cp">Checkpoint</button>
+      <button id="restart" title="Drop the kernel and resume from the latest checkpoint, as an eviction would">Restart</button>
+      <button id="delete" class="danger">Delete</button>
+    </div>
+    <div id="term" class="term"></div>
+    <div class="timeline">
+      <div class="row">
+        <h3>Timeline</h3>
+        <span class="hint">click: pick A, shift-click: pick B, drag the slider to scrub</span>
+        <span class="spacer"></span>
+        <span id="picked" class="hint"></span>
+      </div>
+      <div id="track" class="track" aria-label="Checkpoints"></div>
+      <input id="scrub" type="range" min="0" max="1000" value="1000" aria-label="Scrub to a moment">
+      <div id="scrubinfo" class="hint"></div>
+      <div class="row actions">
+        <button id="rewind">Rewind to A</button>
+        <button id="branch">Branch from A</button>
+        <button id="diff">Diff A to B (or now)</button>
+        <button id="share">Share A</button>
+      </div>
+      <pre id="out" class="out" aria-live="polite"></pre>
+    </div>
+  </section>
+</main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
