@@ -2,18 +2,150 @@
 
 ## Components
 
-    clients (web UI / CLI / MCP / REST)
-          |
-    Worker: router, auth, static assets, MCP endpoint
-          |
-    Machine Durable Object (one per machine, SQLite-backed)
-      - unkernel kernel (jit off), Alpine guest
-      - disks: distro image (read-only) + data disk (chunked, in SQLite)
-      - checkpoint engine from packages/core
-          |
-    R2: base image, shared chunks for branch/share/diff transfers
+    clients: web UI, CLI, MCP agents, REST
+          |  HTTPS / WebSocket, bearer API key
+    Worker (packages/worker/src/index.ts)
+      router, auth, static assets (packages/web), MCP endpoint, hourly cron
+          |  Durable Object RPC (+ fetch for WebSocket upgrades)
+    Project DO (one per project)        Machine DO (one per machine, fork, diff helper)
+      API key hashes, machine list,       unkernel kernel (jit off, 64 MiB guest)
+      share list                          data disk = ChunkedDisk over its SQLite
+                                          checkpoint engine (packages/core)
+          |                                       |
+          +------------- R2 (BLOBS) --------------+
+            images/  pinned Alpine erofs (read whole, cached per isolate)
+            chunks/  shared chunk tier (branch, share, diff transfers)
+            shares/  share records (manifest + expiry)
+            transfers/  in-flight transfers (branch hydration, diff)
 
 `packages/core` holds everything that does not depend on Cloudflare:
-chunking, manifests, checkpoint and restore orchestration, GC and
-retention, behind storage interfaces, so the same engine runs on Node with
-a local SQLite file and a filesystem chunk store.
+chunking, manifests, the SQLite schema, the chunked disk, checkpoint
+capture and restore, retention and GC. It talks to storage through a
+synchronous `Sql` interface (Durable Object SQLite or `node:sqlite`) and an
+async `RemoteChunkStore` (R2 or a directory), so the same engine and the
+same test suite run on Node.
+
+## Machine state
+
+A machine is two things:
+
+- **Volatile**: the running kernel in the object's memory (guest RAM,
+  processes, the page cache). Lost on any eviction or restart.
+- **Durable**, in the object's SQLite (`packages/core/src/machine-store.ts`):
+  - `chunks`: content-addressed 64 KiB chunks (memory and disk), keyed by a
+    128-bit truncated SHA-256.
+  - `disk_head`: the live data disk's chunk map (chunk index -> hash).
+  - `manifests`: one row per checkpoint: full memory chunk list, full disk
+    chunk map, the kernel's host values (JSON), sizes, reason, label.
+  - `meta`: config, head checkpoint, restore target, jobs, disk generation.
+
+The guest has two disks: the Alpine image (read-only erofs from R2) and
+the data disk (ext4, 4 GiB sparse, started from the template bundled in
+`unkernel.wasm`). The root filesystem is an overlay whose upper layer
+lives on the data disk, so everything the guest changes is on the data
+disk.
+
+## Flows
+
+**Create.** `POST /v1/machines` registers the machine with its Project DO,
+then `Machine.init()` stores the config and boots: fetch the image (once
+per isolate), start the kernel, wait for the guest's exec service, write
+the prompt hook to `/etc/profile.d`, take a `boot` checkpoint, arm the
+alarm tick.
+
+**Exec.** `vm.exec("sh", ["-c", cmd])` over the SDK's kwtty channel
+(vsock), as root, with a timeout. With `checkpoint: true` (always for MCP)
+a checkpoint is taken first, so the step can be undone.
+
+**Data disk writes.** The guest writes 4 KiB blocks; `ChunkedDisk` keeps
+dirty 64 KiB chunks in memory. On every guest flush (ext4 commits every
+second) it hashes the dirty chunks, stores new ones and updates
+`disk_head` in one transaction. Identical chunks are stored once.
+
+**Checkpoint.** In the op queue: `sync` in the guest (so the disk map is
+complete on its own), then `vm.snapshot({ liveMemory, commit, hold })`.
+The kernel parks every task; the disk is sealed (its last dirty chunks
+stored); `commit` walks the live memory in 64 KiB chunks, zeroes pages the
+kernel reported free, hashes each and stores only chunks the machine lacks,
+then writes the manifest with the sealed disk map. `hold` returns
+"continue", so the guest resumes; nothing is copied in full.
+
+**Rewind** (to a checkpoint id, or to a time: the newest checkpoint at or
+before it). The DO records `restore_target`; the Worker then calls
+`restart()`, which `ctx.abort()`s the object. A stopped kernel keeps its
+memory until the isolate dies, so a fresh object is the only clean way to
+start another kernel. The next call boots by restore: hydrate memory
+chunks, reset `disk_head` to the manifest's map, start the kernel with
+`restore: { memoryBytes, fillMemory }`, which copies chunks straight into
+the new kernel's memory. Processes, files and the page cache come back;
+TCP connections and exec sessions in flight are reset.
+
+**Branch.** Checkpoint (or resolve) on the source, publish its chunks to
+R2 (`chunks/`, skipping ones already there), and init a new machine with
+the manifest. The new machine pins it, restores from it (memory chunks
+pulled eagerly, disk chunks on demand) and copies the rest in the
+background on alarm ticks, then drops its `transfers/` record. The two
+machines share nothing after that.
+
+**Diff.** Both moments' disk chunks are published; a helper Machine DO
+boots the base shell with three read-only disks (image, A, B), mounts
+both data disks with `noload`, builds read-only overlays of each upper
+layer over the image, and compares only the paths either upper layer
+names (`cmp` for files present in both). Output: added, removed, changed
+paths, plus how many disk chunks differ. The helper wipes itself after.
+
+**Share.** Pin the checkpoint, publish its chunks, write
+`shares/<id>.json` (the manifest, project, expiry) and list it in the
+Project DO. The share id (128-bit random) is the secret. Opening
+`/s/<id>` serves `share.html`, which `POST`s `/s/<id>/forks`: a fresh
+Machine DO of kind `fork` restores the moment with a TTL (30 min, at least
+1 min) and serves a terminal. The fork's alarm deletes it at expiry. The
+original is never touched.
+
+**Slicing and eviction.** The kernel runs in the object's event loop
+(the patched SDK yields through timers). Each alarm tick (10 s) is a new
+invocation, which resets the CPU budget (`limits.cpu_ms` 300000), keeps
+the object resident and does housekeeping: poll jobs, hydrate branches,
+periodic checkpoint every `checkpointIntervalMs` (30 s) while active, GC
+hourly. The alarm re-arms first, so a crash mid-tick does not end the
+chain. After a restart or deploy, the next tick (or request) finds no
+kernel and resumes from the latest checkpoint: at most one checkpoint
+interval plus one tick of guest work is lost (40 s by default).
+
+**Idle.** No API call, terminal input or running job for `idleMs`
+(5 min): checkpoint (`idle`), mark sleeping, delete the alarm, abort. A
+sleeping machine costs storage only; the next request restores it.
+
+**Jobs.** `POST /jobs` checkpoints, then starts the command detached
+(`setsid`) with output and exit code under `/var/lib/backspin/jobs`. The
+machine stays awake while a job runs; ticks poll for its exit code. A job
+is part of the guest, so it survives restarts with its process.
+
+**Prompt hook.** `/etc/profile.d/kw-zz-backspin.sh` prefixes PS1 with
+`$(bs-prompt)`, an SDK host command. After terminal input, the next prompt
+(a command finished) takes a `prompt` checkpoint, debounced to one per 5 s.
+
+**GC and retention.** Hourly per machine (and `POST /gc`): keep the newest
+50, one per hour for 24 h, one per day for 30 days, plus pinned (shared,
+branch points, imported) and the head; delete the other manifests, then
+every chunk no remaining manifest or the live disk map references. The
+hourly cron sweeps `chunks/` in R2: live = chunks named by unexpired
+shares and open transfers; others older than 1 h are deleted.
+
+## Decisions
+
+- **64 KiB chunks for memory and disk.** unkernel tracks used memory in
+  64 KiB chunks already; DO billing is per row, so smaller chunks multiply
+  rows written while improving dedupe only at the margin. Measured numbers
+  are in the README cost note.
+- **WebCrypto SHA-256, truncated to 128 bits.** Native in workerd and Node;
+  a wasm BLAKE3 would have to be a static import and runs without SIMD.
+- **Whole-image fetch, not range reads.** The Alpine erofs is 4 MB and boot
+  touches most of its metadata; one R2 GET per isolate is cheaper than
+  dozens of range reads.
+- **Rewind by restart.** Avoids a `dispose()` patch to the SDK and makes
+  rewind, eviction recovery and deploy recovery one code path.
+- **R2 as the shared tier, on demand.** Chunks reach R2 only when a branch,
+  share or diff needs them, deduped across machines; uploading every chunk
+  as it is made would cost Class A writes for history nobody shares.
+- **Networking off.** The guest has no network device; see README, Limits.

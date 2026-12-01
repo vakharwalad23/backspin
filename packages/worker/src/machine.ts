@@ -1,0 +1,618 @@
+import { DurableObject } from "cloudflare:workers";
+import { captureCheckpoint, restorableSnapshot, type LiveSnapshot } from "@backspin/core/checkpoint";
+import { ChunkSource, publishChunks } from "@backspin/core/chunks";
+import { durableSql } from "@backspin/core/cloudflare/do-sql";
+import { ChunkedDisk } from "@backspin/core/disk";
+import { collect } from "@backspin/core/gc";
+import { createLogger, type Logger } from "@backspin/core/log";
+import { MachineStore } from "@backspin/core/machine-store";
+import { ZERO_HASH, fromWire, manifestHashes, toWire, type CheckpointReason, type Manifest, type ManifestSummary, type WireManifest } from "@backspin/core/manifest";
+import { DEFAULT_RETENTION } from "@backspin/core/retention";
+import type { Env } from "./env.ts";
+import { IMAGE, ImageDisk, distroBytes } from "./image.ts";
+import { DEFAULT_MEMORY_MIB, DISK_CHUNK, MEMORY_CHUNK, dataDiskTemplate, startKernel, type Vm } from "./kernel.ts";
+import { OpQueue } from "./queue.ts";
+import { r2ChunkStore } from "./r2-chunks.ts";
+import { attachTerminal } from "./terminal.ts";
+
+export type MachineKind = "machine" | "fork" | "helper";
+
+export interface MachineConfig {
+	id: string;
+	project: string;
+	name: string;
+	kind: MachineKind;
+	memoryMiB: number;
+	createdMs: number;
+	/** Deleted at this time (forks and helpers). */
+	expiresMs: number | null;
+	/** Periodic checkpoints while active: the most guest work an eviction can lose. */
+	checkpointIntervalMs: number;
+	/** No activity for this long: checkpoint and sleep. */
+	idleMs: number;
+}
+
+export interface MachineInfo {
+	id: string;
+	name: string;
+	kind: MachineKind;
+	state: "running" | "sleeping";
+	createdMs: number;
+	expiresMs: number | null;
+	head: string | null;
+	checkpoints: number;
+	storedChunks: number;
+	storedBytes: number;
+	jobs: JobInfo[];
+}
+
+export interface ExecRequest {
+	cmd: string;
+	stdin?: string;
+	timeoutMs?: number;
+	/** Checkpoint right before running (agents get undo for free). */
+	checkpoint?: boolean;
+}
+
+export interface ExecResponse {
+	stdout: string;
+	stderr: string;
+	exitCode: number | null;
+	signal: number | null;
+	checkpoint: string | null;
+	ms: number;
+}
+
+export interface JobInfo {
+	id: string;
+	startedMs: number;
+	done: boolean;
+	exitCode: number | null;
+}
+
+export interface DiffEntry {
+	path: string;
+	change: "added" | "removed" | "changed";
+}
+
+const TICK_MS = 10_000;
+const GC_EVERY_MS = 3_600_000;
+const PROMPT_DEBOUNCE_MS = 5_000;
+const EXEC_TIMEOUT_MS = 300_000;
+const JOB_DIR = "/var/lib/backspin/jobs";
+const MAX_OUTPUT = 1 << 20;
+
+const SNAP_RETRIES = 5;
+// Each prompt runs the bs-prompt host command, so the host knows a command just finished.
+const PROMPT_HOOK = `case "$PS1" in *bs-prompt*) ;; *) PS1='$(bs-prompt)'"$PS1" ;; esac`;
+
+export const DEFAULTS = { checkpointIntervalMs: 30_000, idleMs: 300_000 };
+
+function clip(s: string): string {
+	return s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) : s;
+}
+
+function shellQuote(s: string): string {
+	return `'${s.replaceAll("'", `'\\''`)}'`;
+}
+
+/**
+ * One Linux machine and its history. The kernel lives only in memory; the
+ * SQLite database holds the data disk's chunks and every checkpoint, so a
+ * restarted object resumes from its latest checkpoint.
+ */
+export class Machine extends DurableObject<Env> {
+	private readonly store: MachineStore;
+	private readonly queue = new OpQueue();
+	private vm: Vm | null = null;
+	private disk: ChunkedDisk | null = null;
+	private chunks: ChunkSource;
+	private booting: Promise<void> | null = null;
+	private lastActivityMs = Date.now();
+	private lastCheckpointMs = 0;
+	private lastGcMs = Date.now();
+	private sinceCheckpoint = { bytes: 0, chunks: 0 };
+	private promptDirty = false;
+	private hydrating = false;
+
+	constructor(ctx: DurableObjectState, env: Env) {
+		super(ctx, env);
+		this.store = new MachineStore(durableSql(ctx.storage));
+		this.chunks = new ChunkSource(this.store, r2ChunkStore(env.BLOBS));
+	}
+
+	private config(): MachineConfig {
+		const raw = this.store.getMeta("config");
+		if (!raw) throw new MachineError(404, "no such machine");
+		return JSON.parse(raw) as MachineConfig;
+	}
+
+	private logger(trace: string): Logger {
+		const raw = this.store.getMeta("config");
+		const cfg = raw ? (JSON.parse(raw) as MachineConfig) : null;
+		return createLogger({ trace, machine: cfg?.id, project: cfg?.project });
+	}
+
+	private head(): string | null {
+		return this.store.getMeta("head");
+	}
+
+	/** Creates the machine; `from` makes it a branch or fork of another machine's checkpoint. */
+	async init(trace: string, cfg: MachineConfig, from?: WireManifest): Promise<MachineInfo> {
+		if (this.store.getMeta("config")) throw new MachineError(409, "machine exists");
+		const log = createLogger({ trace, machine: cfg.id, project: cfg.project });
+		this.store.setMeta("config", JSON.stringify(cfg));
+		this.store.setMeta("state", "running");
+		if (from) {
+			const m = fromWire(from);
+			this.store.putManifest({ ...m, pinned: true });
+			this.store.setMeta("restore_target", m.id);
+			this.store.setMeta("hydrate", m.id);
+			await this.env.BLOBS.put(`transfers/${cfg.id}.json`, JSON.stringify(from));
+			log.log("machine.create", { kind: cfg.kind, from: m.id });
+		} else {
+			log.log("machine.create", { kind: cfg.kind });
+		}
+		if (cfg.expiresMs) log.log("machine.ttl", { expiresMs: cfg.expiresMs });
+		await this.ensureRunning(trace);
+		return this.info(trace);
+	}
+
+	async info(_trace: string): Promise<MachineInfo> {
+		const cfg = this.config();
+		const totals = this.store.chunkTotals();
+		return {
+			id: cfg.id,
+			name: cfg.name,
+			kind: cfg.kind,
+			state: this.vm ? "running" : "sleeping",
+			createdMs: cfg.createdMs,
+			expiresMs: cfg.expiresMs,
+			head: this.head(),
+			checkpoints: this.store.listManifests().length,
+			storedChunks: totals.count,
+			storedBytes: totals.bytes,
+			jobs: this.jobs(),
+		};
+	}
+
+	async wake(trace: string): Promise<MachineInfo> {
+		this.touch();
+		await this.ensureRunning(trace);
+		return this.info(trace);
+	}
+
+	private touch(): void {
+		this.lastActivityMs = Date.now();
+	}
+
+	private async ensureRunning(trace: string): Promise<Vm> {
+		if (this.vm) return this.vm;
+		this.booting ??= this.boot(trace).finally(() => {
+			this.booting = null;
+		});
+		await this.booting;
+		if (!this.vm) throw new MachineError(500, "machine did not start");
+		return this.vm;
+	}
+
+	private async boot(trace: string): Promise<void> {
+		const cfg = this.config();
+		const log = this.logger(trace);
+		this.store.setMeta("state", "running");
+		const [image, tpl] = await Promise.all([distroBytes(this.env.BLOBS), dataDiskTemplate()]);
+		const distro = new ImageDisk(image, IMAGE.sha256.slice(0, 16));
+		const target = this.store.getMeta("restore_target") || this.head();
+		const manifest = target ? this.store.getManifest(target) : null;
+		const common = {
+			memoryMiB: cfg.memoryMiB,
+			distro: distro as never,
+			commands: { "bs-prompt": () => this.onPrompt() },
+			onDiskError: (i: number, e: unknown) => log.log("disk.error", { disk: i, error: String(e) }, "error"),
+		};
+		const t0 = performance.now();
+		if (manifest) {
+			const host = JSON.parse(manifest.host) as { monotonicMs?: number };
+			this.store.setMeta("mono0", String((host.monotonicMs ?? 0) - manifest.uptimeMs));
+			await this.chunks.hydrate(manifest.memory.hashes.filter((h) => h !== ZERO_HASH));
+			this.store.replaceHead(manifest.disk.entries);
+			this.disk = this.makeDisk(tpl, new Map(manifest.disk.entries), manifest.disk.gen);
+			try {
+				this.vm = await startKernel({ ...common, restore: restorableSnapshot(this.store, manifest) as never, disks: [this.disk as never] });
+				this.store.setMeta("head", manifest.id);
+				this.store.setMeta("restore_target", "");
+				this.forgetJobsAfter(manifest.createdMs);
+				log.log("machine.restore", { checkpoint: manifest.id, reason: manifest.reason });
+			} catch (e) {
+				// A snapshot from another kernel build cannot resume; the disk it pairs with still boots.
+				log.log("machine.restore_failed", { checkpoint: manifest.id, error: String(e) }, "warn");
+				this.disk = this.makeDisk(tpl, new Map(manifest.disk.entries), manifest.disk.gen);
+				this.store.setMeta("mono0", String(performance.now()));
+				this.vm = await startKernel({ ...common, disks: [this.disk as never] });
+				await this.waitReady();
+			}
+		} else {
+			this.disk = this.makeDisk(tpl, this.store.headMap(), Number(this.store.getMeta("disk_gen") ?? "0"));
+			this.store.setMeta("mono0", String(performance.now()));
+			this.vm = await startKernel({ ...common, disks: [this.disk as never] });
+			await this.waitReady();
+			log.log("machine.boot", { memoryMiB: cfg.memoryMiB });
+		}
+		void this.vm.exited.then((r) => log.log("machine.exited", { kind: String(r.kind), reason: String(r.reason ?? "") }, "warn"));
+		this.lastCheckpointMs = Date.now();
+		log.log("machine.ready", { bootMs: Math.round(performance.now() - t0), restored: !!manifest });
+		await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
+		if (!manifest) await this.checkpointNow(trace, "boot", null);
+	}
+
+	private makeDisk(tpl: Awaited<ReturnType<typeof dataDiskTemplate>>, map: Map<number, string>, gen: number): ChunkedDisk {
+		return new ChunkedDisk({
+			name: "data",
+			identity: "backspin-data",
+			size: tpl.size,
+			chunkSize: DISK_CHUNK,
+			template: tpl.template,
+			store: this.store,
+			chunks: this.chunks,
+			map,
+			gen,
+			onFlush: (s) => {
+				this.sinceCheckpoint.bytes += s.bytes;
+				this.sinceCheckpoint.chunks += s.newChunks;
+			},
+		});
+	}
+
+	/** Waits for the guest's exec service and installs the prompt hook (kept on the data disk from then on). */
+	private async waitReady(): Promise<void> {
+		const vm = this.vm;
+		if (!vm) return;
+		const r = await vm.exec("sh", ["-c", `printf '%s\n' ${shellQuote(PROMPT_HOOK)} > /etc/profile.d/kw-zz-backspin.sh`], { user: "root", timeout: 60_000 });
+		if (r.exitCode !== 0) throw new MachineError(500, `guest did not answer: ${r.stderr}`);
+	}
+
+	private onPrompt(): string {
+		if (this.promptDirty && Date.now() - this.lastCheckpointMs > PROMPT_DEBOUNCE_MS) {
+			this.promptDirty = false;
+			void this.checkpointNow("prompt", "prompt", null).catch(() => {});
+		}
+		return "";
+	}
+
+	/** Checkpoints the running machine without stopping it. */
+	async checkpoint(trace: string, reason: CheckpointReason = "manual", label: string | null = null): Promise<ManifestSummary> {
+		this.touch();
+		await this.ensureRunning(trace);
+		return this.checkpointNow(trace, reason, label);
+	}
+
+	private checkpointNow(trace: string, reason: CheckpointReason, label: string | null): Promise<ManifestSummary> {
+		return this.queue.run(async () => {
+			const vm = this.vm, disk = this.disk;
+			if (!vm || !disk) throw new MachineError(409, "machine is not running");
+			const log = this.logger(trace);
+			// Dirty guest pages reach the disk first, so each checkpoint's disk map stands on its own (diff, cold boot).
+			await vm.exec("sync", [], { user: "root" }).catch((e: unknown) => log.log("checkpoint.sync_failed", { error: String(e) }, "warn"));
+			let manifest: Manifest | null = null;
+			let lastError: unknown = null;
+			for (let attempt = 0; attempt < SNAP_RETRIES && !manifest; attempt++) {
+				if (attempt) await new Promise((r) => setTimeout(r, 200 * attempt));
+				try {
+					const since = this.sinceCheckpoint;
+					await (vm.snapshot as (o: object) => Promise<unknown>)({
+						liveMemory: true,
+						dropCaches: false,
+						commitTimeoutMs: 120_000,
+						commit: async (snap: LiveSnapshot) => {
+							manifest = await captureCheckpoint(this.store, snap, { size: disk.size, chunkSize: disk.chunkSize, gen: disk.gen, map: disk.map }, {
+								reason, label, parent: this.head(), chunkSize: MEMORY_CHUNK, monoOriginMs: Number(this.store.getMeta("mono0") ?? "0"),
+								diskBytesSince: since.bytes, diskChunksSince: since.chunks,
+							});
+						},
+						hold: () => "continue",
+					});
+				} catch (e) {
+					lastError = e;
+				}
+			}
+			if (!manifest) {
+				log.log("checkpoint.failed", { reason, error: String(lastError) }, "error");
+				throw new MachineError(503, `checkpoint failed: ${String(lastError)}`);
+			}
+			const m: Manifest = manifest;
+			this.store.setMeta("head", m.id);
+			this.sinceCheckpoint = { bytes: 0, chunks: 0 };
+			this.lastCheckpointMs = Date.now();
+			log.child({ checkpoint: m.id }).log("checkpoint.create", { reason, bytesNew: m.bytesNew, chunksNew: m.chunksNew, bytesTotal: m.bytesTotal });
+			const { memory: _m, disk: _d, host: _h, ...summary } = m;
+			return summary;
+		});
+	}
+
+	async timeline(_trace: string): Promise<ManifestSummary[]> {
+		this.config();
+		return this.store.listManifests();
+	}
+
+	/** Resolves a checkpoint id, or the newest checkpoint at or before a time. */
+	resolve(_trace: string, target: { checkpoint?: string; atMs?: number }): ManifestSummary {
+		const m = target.checkpoint
+			? this.store.listManifests().find((x) => x.id === target.checkpoint)
+			: target.atMs !== undefined ? this.store.manifestAtOrBefore(target.atMs) : undefined;
+		if (!m) throw new MachineError(404, "no such checkpoint");
+		return m;
+	}
+
+	/** Marks the checkpoint to resume from; restart() then swaps the kernel. */
+	async rewind(trace: string, target: { checkpoint?: string; atMs?: number }): Promise<ManifestSummary> {
+		const m = this.resolve(trace, target);
+		await this.queue.run(() => {
+			this.store.setMeta("restore_target", m.id);
+			this.store.setMeta("state", "running");
+		});
+		this.logger(trace).child({ checkpoint: m.id }).log("machine.rewind", { atMs: target.atMs ?? null });
+		return m;
+	}
+
+	/**
+	 * Drops this object's in-memory kernel. A stopped kernel keeps its memory
+	 * until the isolate dies, so a fresh object is the only clean way to boot
+	 * another one; the next call restores.
+	 */
+	async restart(trace: string, reason: string): Promise<void> {
+		this.logger(trace).log("machine.restart", { reason });
+		this.ctx.abort(reason);
+	}
+
+	/** Publishes a checkpoint's chunks to the shared tier and returns its manifest. */
+	async exportCheckpoint(trace: string, id: string, opts: { pin?: boolean; diskOnly?: boolean } = {}): Promise<WireManifest> {
+		const m = this.store.getManifest(id);
+		if (!m) throw new MachineError(404, "no such checkpoint");
+		const hashes = opts.diskOnly ? manifestHashes({ memory: { ...m.memory, hashes: [] }, disk: m.disk }) : manifestHashes(m);
+		const uploaded = await publishChunks(this.store, r2ChunkStore(this.env.BLOBS), hashes);
+		if (opts.pin) this.store.setPinned(id, true);
+		this.logger(trace).child({ checkpoint: id }).log("checkpoint.export", { chunks: hashes.size, uploaded, pin: !!opts.pin });
+		return toWire(m);
+	}
+
+	async exec(trace: string, req: ExecRequest): Promise<ExecResponse> {
+		this.touch();
+		const vm = await this.ensureRunning(trace);
+		const cp = req.checkpoint ? await this.checkpointNow(trace, "exec", req.cmd.slice(0, 120)) : null;
+		const t0 = Date.now();
+		const r = await vm.exec("sh", ["-c", req.cmd], {
+			user: "root",
+			input: req.stdin ?? "",
+			signal: AbortSignal.timeout(Math.min(req.timeoutMs ?? EXEC_TIMEOUT_MS, EXEC_TIMEOUT_MS)),
+		});
+		this.touch();
+		this.logger(trace).log("machine.exec", { exitCode: r.exitCode, checkpoint: cp?.id ?? null });
+		return { stdout: clip(r.stdout), stderr: clip(r.stderr), exitCode: r.exitCode, signal: r.signal, checkpoint: cp?.id ?? null, ms: Date.now() - t0 };
+	}
+
+	/** Runs a detached job that keeps the machine awake until it exits, across restarts. */
+	async startJob(trace: string, cmd: string): Promise<JobInfo> {
+		this.touch();
+		const vm = await this.ensureRunning(trace);
+		const id = `j${Date.now().toString(36)}`;
+		const cp = await this.checkpointNow(trace, "job", cmd.slice(0, 120));
+		const script = `mkdir -p ${JOB_DIR} && setsid sh -c ${shellQuote(`(${cmd}) > ${JOB_DIR}/${id}.log 2>&1; echo $? > ${JOB_DIR}/${id}.rc`)} < /dev/null > /dev/null 2>&1 &`;
+		const r = await vm.exec("sh", ["-c", script], { user: "root" });
+		if (r.exitCode !== 0) throw new MachineError(500, `job did not start: ${r.stderr}`);
+		const job: JobInfo = { id, startedMs: Date.now(), done: false, exitCode: null };
+		this.store.setMeta("jobs", JSON.stringify([...this.jobs(), job]));
+		this.logger(trace).log("job.start", { job: id, checkpoint: cp.id });
+		return job;
+	}
+
+	/** Jobs started after the restored moment never happened in this timeline. */
+	private forgetJobsAfter(ms: number): void {
+		const jobs = this.jobs();
+		if (jobs.some((j) => j.startedMs > ms && !j.done))
+			this.store.setMeta("jobs", JSON.stringify(jobs.map((j) => (j.startedMs > ms && !j.done ? { ...j, done: true, exitCode: null } : j))));
+	}
+
+	private jobs(): JobInfo[] {
+		return JSON.parse(this.store.getMeta("jobs") ?? "[]") as JobInfo[];
+	}
+
+	async job(trace: string, id: string): Promise<JobInfo & { log: string }> {
+		const job = this.jobs().find((j) => j.id === id);
+		if (!job) throw new MachineError(404, "no such job");
+		const vm = await this.ensureRunning(trace);
+		const r = await vm.exec("sh", ["-c", `tail -c 65536 ${JOB_DIR}/${id}.log 2>/dev/null`], { user: "root" });
+		return { ...job, log: r.stdout };
+	}
+
+	private async pollJobs(trace: string): Promise<void> {
+		const vm = this.vm;
+		const open = this.jobs().filter((j) => !j.done);
+		if (!vm || !open.length) return;
+		const r = await vm.exec("sh", ["-c", open.map((j) => `echo ${j.id} $(cat ${JOB_DIR}/${j.id}.rc 2>/dev/null)`).join(";")], { user: "root" });
+		const codes = new Map(r.stdout.trim().split("\n").map((l) => l.split(" ") as [string, string | undefined]));
+		let changed = false;
+		const all = this.jobs().map((j) => {
+			const rc = codes.get(j.id);
+			if (j.done || rc === undefined || rc === "") return j;
+			changed = true;
+			this.logger(trace).log("job.done", { job: j.id, exitCode: Number(rc) });
+			return { ...j, done: true, exitCode: Number(rc) };
+		});
+		if (changed) this.store.setMeta("jobs", JSON.stringify(all));
+	}
+
+	/** Lists files that differ between two disk maps; runs only in a helper machine. */
+	async diffDisks(trace: string, a: WireManifest, b: WireManifest): Promise<{ entries: DiffEntry[]; chunksChanged: number }> {
+		const log = this.logger(trace);
+		const ma = fromWire(a), mb = fromWire(b);
+		const tpl = await dataDiskTemplate();
+		const image = await distroBytes(this.env.BLOBS);
+		const ro = (m: Manifest, name: string) => new ChunkedDisk({
+			name, identity: name, size: tpl.size, chunkSize: DISK_CHUNK, template: tpl.template, store: this.store,
+			chunks: this.chunks, map: new Map(m.disk.entries), gen: 0, readOnly: true,
+		});
+		const vm = await startKernel({
+			memoryMiB: 48,
+			cmdline: "console=hvc0 rdinit=/init kw.root=base",
+			disks: [new ImageDisk(image, "image") as never, ro(ma, "a") as never, ro(mb, "b") as never],
+		});
+		try {
+			// Only paths an upper layer names can differ; each is compared in the two merged views.
+			const script = [
+				"set -e",
+				"mkdir -p /m/img /m/a /m/b /m/ra /m/rb /m/ea /m/eb",
+				"mount -t erofs -o ro /dev/wda /m/img",
+				"mountpoint -q /data && umount /data || true",
+				"mount -t ext4 -o ro,noload /dev/wdb /m/a",
+				"mount -t ext4 -o ro,noload /dev/wdc /m/b",
+				"ua=/m/a/distros/alpine/upper; ub=/m/b/distros/alpine/upper",
+				"[ -d $ua ] || ua=/m/ea",
+				"[ -d $ub ] || ub=/m/eb",
+				"mount -t overlay overlay -o ro,lowerdir=$ua:/m/img /m/ra",
+				"mount -t overlay overlay -o ro,lowerdir=$ub:/m/img /m/rb",
+				"{ (cd $ua && find . -mindepth 1); (cd $ub && find . -mindepth 1); } | sort -u > /m/paths",
+				"while IFS= read -r p; do",
+				"  a=/m/ra/${p#./}; b=/m/rb/${p#./}",
+				"  if [ -e \"$a\" ] || [ -L \"$a\" ]; then ea=1; else ea=0; fi",
+				"  if [ -e \"$b\" ] || [ -L \"$b\" ]; then eb=1; else eb=0; fi",
+				"  if [ $ea = 1 ] && [ $eb = 0 ]; then echo \"R ${p#.}\"",
+				"  elif [ $ea = 0 ] && [ $eb = 1 ]; then echo \"A ${p#.}\"",
+				"  elif [ $ea = 1 ] && [ -f \"$a\" ] && [ -f \"$b\" ] && ! cmp -s \"$a\" \"$b\"; then echo \"C ${p#.}\"; fi",
+				"done < /m/paths",
+			].join("\n");
+			const r = await vm.exec("sh", ["-c", script], { user: "root" });
+			const kinds = { A: "added", R: "removed", C: "changed" } as const;
+			const entries: DiffEntry[] = [];
+			for (const line of r.stdout.split("\n")) {
+				const k = line[0] as keyof typeof kinds | undefined;
+				if (k && k in kinds && line[1] === " ") entries.push({ path: line.slice(2), change: kinds[k] });
+			}
+			let chunksChanged = 0;
+			for (const k of new Set([...ma.disk.entries.keys(), ...mb.disk.entries.keys()])) if (ma.disk.entries.get(k) !== mb.disk.entries.get(k)) chunksChanged++;
+			if (r.exitCode !== 0 || !entries.length) log.log("diff.script", { exitCode: r.exitCode, lines: r.stdout.split("\n").length, stderr: r.stderr.slice(0, 500) }, r.exitCode ? "warn" : "info");
+			log.log("diff.done", { entries: entries.length, chunksChanged });
+			return { entries: entries.sort((x, y) => x.path.localeCompare(y.path)), chunksChanged };
+		} finally {
+			await vm.stop();
+		}
+	}
+
+	async destroy(trace: string): Promise<void> {
+		const cfg = this.config();
+		this.logger(trace).log("machine.delete", { kind: cfg.kind });
+		await this.env.BLOBS.delete(`transfers/${cfg.id}.json`);
+		await this.wipe(trace);
+	}
+
+	/** Deletes everything this object stored and drops it (helpers after a diff). */
+	async wipe(_trace: string): Promise<void> {
+		await this.ctx.storage.deleteAlarm();
+		await this.ctx.storage.deleteAll();
+		this.ctx.abort("wiped");
+	}
+
+	override async fetch(req: Request): Promise<Response> {
+		const trace = req.headers.get("x-trace-id") ?? "terminal";
+		if (req.headers.get("upgrade") !== "websocket") return new Response("expected a websocket", { status: 426 });
+		this.touch();
+		const vm = await this.ensureRunning(trace);
+		const pair = new WebSocketPair();
+		const server = pair[1];
+		server.accept();
+		const url = new URL(req.url);
+		await attachTerminal(vm, server, {
+			cols: Number(url.searchParams.get("cols") ?? 80),
+			rows: Number(url.searchParams.get("rows") ?? 24),
+			onInput: () => {
+				this.touch();
+				this.promptDirty = true;
+			},
+		});
+		this.logger(trace).log("terminal.open", {});
+		const protocol = req.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
+		return new Response(null, { status: 101, webSocket: pair[0], headers: protocol ? { "sec-websocket-protocol": protocol } : {} });
+	}
+
+	override async alarm(info?: AlarmInvocationInfo): Promise<void> {
+		const trace = `alarm-${Date.now().toString(36)}`;
+		const raw = this.store.getMeta("config");
+		if (!raw) return;
+		const cfg = JSON.parse(raw) as MachineConfig;
+		const log = this.logger(trace);
+		const now = Date.now();
+		if (cfg.expiresMs && now >= cfg.expiresMs) {
+			log.log("machine.expired", { kind: cfg.kind, retry: info?.retryCount ?? 0 });
+			await this.destroy(trace);
+			return;
+		}
+		if (this.store.getMeta("state") !== "running") return;
+		// Re-arm first: an alarm that throws or is cut off must not end the chain.
+		await this.ctx.storage.setAlarm(now + TICK_MS);
+		if (!this.vm) {
+			log.log("machine.resume", { retry: info?.retryCount ?? 0 });
+			await this.ensureRunning(trace);
+			return;
+		}
+		await this.pollJobs(trace).catch((e: unknown) => log.log("job.poll_failed", { error: String(e) }, "warn"));
+		if (this.store.getMeta("hydrate")) await this.hydrateStep(trace);
+		const busy = this.jobs().some((j) => !j.done);
+		const idle = !busy && now - this.lastActivityMs > cfg.idleMs;
+		if (idle) {
+			await this.checkpointNow(trace, "idle", null);
+			this.store.setMeta("state", "sleeping");
+			await this.ctx.storage.deleteAlarm();
+			log.log("machine.sleep", { idleMs: now - this.lastActivityMs });
+			this.ctx.abort("idle");
+			return;
+		}
+		if (now - this.lastCheckpointMs >= cfg.checkpointIntervalMs) await this.checkpointNow(trace, busy ? "job" : "periodic", null);
+		if (now - this.lastGcMs >= GC_EVERY_MS) this.gc(trace);
+	}
+
+	/** Copies a branch's remaining disk chunks from the shared tier, a slice per tick. */
+	private async hydrateStep(trace: string): Promise<void> {
+		const id = this.store.getMeta("hydrate");
+		if (!id || this.hydrating) return;
+		this.hydrating = true;
+		try {
+			const m = this.store.getManifest(id);
+			const missing = m ? [...manifestHashes(m)].filter((h) => !this.store.getChunk(h)) : [];
+			await this.chunks.hydrate(missing.slice(0, 256));
+			if (missing.length <= 256) {
+				this.store.setMeta("hydrate", "");
+				await this.env.BLOBS.delete(`transfers/${this.config().id}.json`);
+				this.logger(trace).log("machine.hydrated", { checkpoint: id });
+			}
+		} finally {
+			this.hydrating = false;
+		}
+	}
+
+	private gc(trace: string): void {
+		const head = this.head();
+		const r = collect(this.store, DEFAULT_RETENTION, Date.now(), new Set(head ? [head] : []));
+		this.lastGcMs = Date.now();
+		this.logger(trace).log("gc.run", { ...r });
+	}
+
+	/** Retention + GC on demand (also hourly while running). */
+	async runGc(trace: string): Promise<void> {
+		await this.queue.run(() => this.gc(trace));
+	}
+
+	/** Chunks this machine still expects to find in the shared tier. */
+	async remoteRefs(_trace: string): Promise<string[]> {
+		const id = this.store.getMeta("hydrate");
+		const m = id ? this.store.getManifest(id) : null;
+		return m ? [...manifestHashes(m)] : [];
+	}
+}
+
+/** Workers RPC keeps only an error's message, so the HTTP status rides in it: "[404] no such machine". */
+export class MachineError extends Error {
+	constructor(readonly status: number, message: string) {
+		super(`[${status}] ${message}`);
+	}
+}
+
+export const DEFAULT_MACHINE = { memoryMiB: DEFAULT_MEMORY_MIB, ...DEFAULTS };

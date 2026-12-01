@@ -11,7 +11,15 @@ Versions as pinned in the lockfile on 2026-12-01.
 | @cloudflare/vitest-plugin | 1.10.2 | runs the same core suite inside a Durable Object (successor of vitest-pool-workers) | the workers test project |
 | @cloudflare/workers-types | 5.20261129.1 | types for the workers test harness | typecheck |
 | fast-check | 4.11.0 | property tests for retention and GC | those tests |
-| unkernel | 0.3.0-261130-3ef745b + patch | Linux kernel in wasm and its JS SDK | everything in the Machine DO; see the patch below |
+| unkernel | 0.3.0-261130-3ef745b + patch | Linux kernel in wasm and its JS SDK | everything in the Machine DO; see the patch below. A new kernel build changes the snapshot fingerprint: old checkpoints then cold-boot on their disk instead of resuming |
+| Alpine erofs | 3.24.4 (`alpine-3.24.4-1126495fedd7c694`) | the guest root image of that unkernel release, 4 MB, pinned by SHA-256 | boot; restores need the same image identity |
+| wrangler | 4.170.0 | dev server, deploy, local R2 | dev and deploy |
+| workerd compatibility date | 2026-11-23, `nodejs_compat` | JSPI and the APIs the SDK uses | the kernel may not load on older dates |
+| agents | 0.34.1 | `createMcpHandler`: stateless MCP over Streamable HTTP, no Durable Object (`McpAgent` is deprecated) | `/mcp` |
+| @modelcontextprotocol/server | 2.4.0 (exact peer of agents) | MCP server and tool registration | `/mcp` |
+| zod | 4.x | MCP tool input schemas (Standard Schema) | `/mcp` |
+| @xterm/xterm, @xterm/addon-fit | 6.0.0, 0.11.0 | browser terminal | web UI terminal |
+| esbuild | 0.28.x | bundles the two web pages, no framework | web build |
 
 ## The unkernel patch
 

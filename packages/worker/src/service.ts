@@ -1,0 +1,255 @@
+import type { Logger } from "@backspin/core/log";
+import type { ManifestSummary, WireManifest } from "@backspin/core/manifest";
+import type { Env } from "./env.ts";
+import { DEFAULT_MACHINE, type DiffEntry, type ExecRequest, type ExecResponse, type JobInfo, type MachineConfig, type MachineInfo } from "./machine.ts";
+import { randomId, type MachineEntry, type ShareEntry } from "./project.ts";
+
+export const FORK_TTL_MS = 30 * 60_000;
+const MIN_FORK_TTL_MS = 60_000;
+const HELPER_TTL_MS = 10 * 60_000;
+
+export class ApiError extends Error {
+	constructor(readonly status: number, message: string) {
+		super(message);
+	}
+}
+
+/** RPC errors keep only their message; MachineError puts "[status]" in front. */
+export function asApiError(e: unknown): ApiError {
+	if (e instanceof ApiError) return e;
+	const msg = e instanceof Error ? e.message : String(e);
+	const m = /^\[(\d{3})\] (.*)$/s.exec(msg);
+	return m ? new ApiError(Number(m[1]), m[2] ?? "") : new ApiError(500, msg);
+}
+
+export interface Target {
+	checkpoint?: string;
+	/** Epoch ms: the newest checkpoint at or before it. */
+	atMs?: number;
+}
+
+export interface ShareRecord extends ShareEntry {
+	project: string;
+	manifest: WireManifest;
+}
+
+/** Everything the REST API and the MCP tools do, for one authenticated project. */
+export class Service {
+	constructor(
+		readonly env: Env,
+		readonly project: string,
+		readonly trace: string,
+		readonly log: Logger,
+	) {}
+
+	private projectStub() {
+		return this.env.PROJECT.get(this.env.PROJECT.idFromName(this.project));
+	}
+
+	machine(id: string) {
+		return this.env.MACHINE.get(this.env.MACHINE.idFromName(`${this.project}/${id}`));
+	}
+
+	private async owned(id: string) {
+		if (!/^m[0-9a-f]{12}$/.test(id) || !(await this.projectStub().hasMachine(id))) throw new ApiError(404, "no such machine");
+		return this.machine(id);
+	}
+
+	/** RPC typing turns the disk map's tuples into plain arrays; the shape is unchanged. */
+	private async exported(id: string, checkpoint: string, opts: { pin?: boolean; diskOnly?: boolean }): Promise<WireManifest> {
+		return (await this.call(() => this.machine(id).exportCheckpoint(this.trace, checkpoint, opts))) as unknown as WireManifest;
+	}
+
+	private async call<T>(fn: () => Promise<T>): Promise<T> {
+		try {
+			return await fn();
+		} catch (e) {
+			throw asApiError(e);
+		}
+	}
+
+	async createMachine(opts: { name?: string; memoryMiB?: number; from?: { machine: string; manifest: WireManifest } } = {}): Promise<MachineInfo> {
+		const id = `m${randomId(6)}`;
+		const memoryMiB = opts.memoryMiB ?? DEFAULT_MACHINE.memoryMiB;
+		if (!Number.isInteger(memoryMiB) || memoryMiB < 32 || memoryMiB > 96) throw new ApiError(400, "memoryMiB must be 32-96");
+		const name = (opts.name ?? id).slice(0, 64);
+		const cfg: MachineConfig = {
+			id, project: this.project, name, kind: "machine", memoryMiB: opts.from ? opts.from.manifest.memory.bytes / 1048576 : memoryMiB,
+			createdMs: Date.now(), expiresMs: null, checkpointIntervalMs: DEFAULT_MACHINE.checkpointIntervalMs, idleMs: DEFAULT_MACHINE.idleMs,
+		};
+		const entry: MachineEntry = { id, name, createdMs: cfg.createdMs, parentMachine: opts.from?.machine ?? null, parentCheckpoint: opts.from?.manifest.id ?? null };
+		await this.projectStub().addMachine(entry);
+		return this.call(() => this.machine(id).init(this.trace, cfg, opts.from?.manifest));
+	}
+
+	async listMachines(): Promise<MachineEntry[]> {
+		return this.projectStub().listMachines();
+	}
+
+	async info(id: string): Promise<MachineInfo> {
+		const m = await this.owned(id);
+		return this.call(() => m.info(this.trace));
+	}
+
+	async wake(id: string): Promise<MachineInfo> {
+		const m = await this.owned(id);
+		return this.call(() => m.wake(this.trace));
+	}
+
+	async deleteMachine(id: string): Promise<void> {
+		const m = await this.owned(id);
+		await m.destroy(this.trace).catch(() => {});
+		await this.projectStub().removeMachine(id);
+	}
+
+	async exec(id: string, req: ExecRequest): Promise<ExecResponse> {
+		if (typeof req.cmd !== "string" || !req.cmd) throw new ApiError(400, "cmd is required");
+		const m = await this.owned(id);
+		return this.call(() => m.exec(this.trace, req));
+	}
+
+	async checkpoint(id: string, label: string | null = null): Promise<ManifestSummary> {
+		const m = await this.owned(id);
+		return this.call(() => m.checkpoint(this.trace, "manual", label));
+	}
+
+	async timeline(id: string): Promise<ManifestSummary[]> {
+		const m = await this.owned(id);
+		return this.call(() => m.timeline(this.trace));
+	}
+
+	/** Restores the machine in place to a checkpoint or a moment; returns once it runs again. */
+	async rewind(id: string, target: Target): Promise<{ checkpoint: ManifestSummary; machine: MachineInfo }> {
+		const m = await this.owned(id);
+		const cp = await this.call(() => m.rewind(this.trace, target));
+		await this.restartAndWake(id);
+		return { checkpoint: cp, machine: await this.call(() => this.machine(id).info(this.trace)) };
+	}
+
+	/** Forces the object to drop its kernel (as an eviction would) and resume from its latest checkpoint. */
+	async restart(id: string): Promise<MachineInfo> {
+		await this.owned(id);
+		return this.restartAndWake(id);
+	}
+
+	private async restartAndWake(id: string): Promise<MachineInfo> {
+		await this.machine(id).restart(this.trace, "api").catch(() => {});
+		for (let attempt = 0; ; attempt++) {
+			try {
+				return await this.machine(id).wake(this.trace);
+			} catch (e) {
+				if (attempt >= 3) throw asApiError(e);
+				await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+			}
+		}
+	}
+
+	private async resolveOrCheckpoint(id: string, target: Target, label: string): Promise<ManifestSummary> {
+		const m = await this.owned(id);
+		if (target.checkpoint || target.atMs !== undefined) return this.call(async () => m.resolve(this.trace, target));
+		return this.call(() => m.checkpoint(this.trace, "manual", label));
+	}
+
+	/** A new machine from a checkpoint or moment (default: now); the original keeps running. */
+	async branch(id: string, target: Target, name?: string): Promise<MachineInfo> {
+		const cp = await this.resolveOrCheckpoint(id, target, "branch point");
+		const manifest = await this.exported(id, cp.id, { pin: true });
+		const info = await this.createMachine({ name: name ?? `${id}-branch`, from: { machine: id, manifest } });
+		this.log.log("machine.branch", { machine: id, checkpoint: cp.id, branch: info.id });
+		return info;
+	}
+
+	/** Files that differ between two moments ("to" defaults to now), worked out by a helper machine. */
+	async diff(id: string, from: Target, to: Target): Promise<{ from: string; to: string; entries: DiffEntry[]; chunksChanged: number }> {
+		const a = await this.resolveOrCheckpoint(id, from, "diff");
+		const b = await this.resolveOrCheckpoint(id, to, "diff");
+		const [ma, mb] = await Promise.all([this.exported(id, a.id, { diskOnly: true }), this.exported(id, b.id, { diskOnly: true })]);
+		const helperId = `h${randomId(8)}`;
+		const helper = this.env.MACHINE.get(this.env.MACHINE.idFromName(`helper/${helperId}`));
+		await this.env.BLOBS.put(`transfers/${helperId}.json`, JSON.stringify({ id: helperId, a: ma, b: mb, expiresMs: Date.now() + HELPER_TTL_MS }));
+		try {
+			const r = await this.call(() => helper.diffDisks(this.trace, ma, mb));
+			return { from: a.id, to: b.id, ...r };
+		} finally {
+			await this.env.BLOBS.delete(`transfers/${helperId}.json`);
+			await helper.wipe(this.trace).catch(() => {});
+		}
+	}
+
+	/** Pins a moment and publishes it; anyone with the link gets their own short-lived fork. */
+	async share(id: string, target: Target, ttlMs: number | null): Promise<ShareEntry> {
+		const cp = await this.resolveOrCheckpoint(id, target, "shared");
+		const manifest = await this.exported(id, cp.id, { pin: true });
+		const entry: ShareEntry = { id: randomId(16), machine: id, checkpoint: cp.id, createdMs: Date.now(), expiresMs: ttlMs ? Date.now() + ttlMs : null };
+		const record: ShareRecord = { ...entry, project: this.project, manifest };
+		await this.env.BLOBS.put(`shares/${entry.id}.json`, JSON.stringify(record));
+		await this.projectStub().addShare(entry);
+		this.log.log("share.create", { machine: id, checkpoint: cp.id, share: entry.id.slice(0, 6) });
+		return entry;
+	}
+
+	async listShares(): Promise<ShareEntry[]> {
+		return this.projectStub().listShares();
+	}
+
+	async revokeShare(shareId: string): Promise<void> {
+		await this.env.BLOBS.delete(`shares/${shareId}.json`);
+		await this.projectStub().removeShare(shareId);
+		this.log.log("share.revoke", { share: shareId.slice(0, 6) });
+	}
+
+	async startJob(id: string, cmd: string): Promise<JobInfo> {
+		if (typeof cmd !== "string" || !cmd) throw new ApiError(400, "cmd is required");
+		const m = await this.owned(id);
+		return this.call(() => m.startJob(this.trace, cmd));
+	}
+
+	async job(id: string, job: string): Promise<JobInfo & { log: string }> {
+		const m = await this.owned(id);
+		return this.call(() => m.job(this.trace, job));
+	}
+
+	async gc(id: string): Promise<MachineInfo> {
+		const m = await this.owned(id);
+		await this.call(() => m.runGc(this.trace));
+		return this.call(() => m.info(this.trace));
+	}
+
+	async terminal(id: string, req: Request): Promise<Response> {
+		const m = await this.owned(id);
+		return m.fetch(req);
+	}
+}
+
+/** Opens a fork of a shared moment: a fresh machine that expires, never touching the original. */
+export async function openShareFork(env: Env, trace: string, shareId: string, ttlMs = FORK_TTL_MS): Promise<{ fork: string; expiresMs: number }> {
+	const record = await readShare(env, shareId);
+	ttlMs = Math.min(FORK_TTL_MS, Math.max(MIN_FORK_TTL_MS, ttlMs));
+	const fork = randomId(12);
+	const cfg: MachineConfig = {
+		id: `f${fork}`, project: record.project, name: `share ${shareId.slice(0, 6)}`, kind: "fork",
+		memoryMiB: record.manifest.memory.bytes / 1048576, createdMs: Date.now(), expiresMs: Date.now() + ttlMs,
+		checkpointIntervalMs: 3_600_000, idleMs: ttlMs,
+	};
+	const stub = env.MACHINE.get(env.MACHINE.idFromName(`share/${shareId}/${fork}`));
+	try {
+		await stub.init(trace, cfg, record.manifest);
+	} catch (e) {
+		throw asApiError(e);
+	}
+	return { fork, expiresMs: cfg.expiresMs ?? 0 };
+}
+
+export async function readShare(env: Env, shareId: string): Promise<ShareRecord> {
+	if (!/^[0-9a-f]{32}$/.test(shareId)) throw new ApiError(404, "no such share");
+	const o = await env.BLOBS.get(`shares/${shareId}.json`);
+	if (!o) throw new ApiError(404, "no such share");
+	const record = (await o.json()) as ShareRecord;
+	if (record.expiresMs && Date.now() > record.expiresMs) throw new ApiError(410, "share expired");
+	return record;
+}
+
+export function forkStub(env: Env, shareId: string, fork: string) {
+	if (!/^[0-9a-f]{24}$/.test(fork)) throw new ApiError(404, "no such fork");
+	return env.MACHINE.get(env.MACHINE.idFromName(`share/${shareId}/${fork}`));
+}

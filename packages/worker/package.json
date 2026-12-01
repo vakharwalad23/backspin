@@ -1,0 +1,26 @@
+{
+  "name": "@backspin/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter @backspin/web build && wrangler dev",
+    "deploy": "pnpm --filter @backspin/web build && wrangler deploy",
+    "typecheck": "tsc -p . && tsc -p tsconfig.scripts.json",
+    "test": "vitest run",
+    "pretest": "pnpm --filter @backspin/web build",
+    "e2e": "node scripts/e2e.ts"
+  },
+  "dependencies": {
+    "@backspin/core": "workspace:*",
+    "unkernel": "0.3.0-261130-3ef745b"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.2",
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.170.0",
+    "@types/node": "^24.10.0"
+  }
+}

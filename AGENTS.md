@@ -18,15 +18,26 @@ Start with [README.md](README.md) for usage, then `docs/`:
 
 | Path | What |
 | --- | --- |
-| `packages/core` | runtime-agnostic engine: chunking, manifests, checkpoint, restore, GC, retention, storage interfaces |
+| `packages/core` | runtime-agnostic engine: chunking, manifests, checkpoint, restore, GC, retention, storage interfaces; Node (`src/node`) and Durable Object (`src/cloudflare`) storage adapters |
+| `packages/worker` | Worker, Machine and Project Durable Objects, REST API, MCP endpoint, R2 adapters, `scripts/e2e.ts` |
+| `packages/web` | web UI (plain TypeScript + xterm, bundled by esbuild into `dist/`, served as Worker assets) |
+| `patches/` | the pnpm patch to the published unkernel SDK (docs/tech-stack.md lists each change) |
+| `images/` | `upload-alpine.sh`: puts the pinned Alpine image into R2 |
 
 ## Commands
 
 ```sh
 pnpm install
-pnpm typecheck        # tsc in every package
-pnpm test             # vitest in every package
+pnpm typecheck                      # tsc in every package
+pnpm test                           # vitest: core on Node and in workerd, worker unit tests
+images/upload-alpine.sh --local     # once, for wrangler dev's local R2
+pnpm --filter @backspin/worker dev  # builds the web UI, then wrangler dev on :8787
+pnpm --filter @backspin/worker deploy   # backspin-dev (needs images/upload-alpine.sh --remote once)
+BACKSPIN_URL=... BACKSPIN_KEY=... node packages/worker/scripts/e2e.ts [test...]   # end-to-end checks and measurements
 ```
+
+Local secrets go in `packages/worker/.dev.vars` (`ADMIN_TOKEN=...`), never
+in git; the deployment's come from `wrangler secret put ADMIN_TOKEN`.
 
 ## Rules
 

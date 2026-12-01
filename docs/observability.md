@@ -1,4 +1,81 @@
 # Observability
 
-All logs are structured JSON lines (`.claude/rules/logging.md`). Each line
-has `trace`, `event` and, where known, `machine`, `project`, `checkpoint`.
+## Logs
+
+Every component logs structured JSON, one object per line, through
+`createLogger` (`packages/core/src/log.ts`). Workers Logs collects them
+(`observability.enabled` in `wrangler.jsonc`; 7 days on Paid). Locally,
+`wrangler dev` prints them.
+
+Fields on every line:
+
+| Field | Meaning |
+| --- | --- |
+| `ts` | ISO time (in workerd it moves only at I/O, so it groups by I/O step) |
+| `level` | `debug`, `info`, `warn`, `error` |
+| `event` | what happened, `area.action` |
+| `trace` | request trace id; `alarm-<base36>` for alarm ticks |
+| `project`, `machine`, `checkpoint` | when known |
+
+Never logged: API keys, share secrets (only the first 6 chars of a share
+id), command lines, stdin/stdout, terminal bytes, file contents.
+
+## Trace ids
+
+The Worker takes `x-trace-id` from the request (or makes one), returns it
+in the `x-trace-id` response header and in every error body, and passes it
+as the first argument of every Durable Object RPC (and as `x-trace-id` on
+WebSocket upgrades). Core functions log through the logger the DO built
+with that trace. So one id follows a request Worker -> Project DO ->
+Machine DO -> core; search Workers Logs for `trace:<id>`.
+
+## Events
+
+| Event | Where | Notes |
+| --- | --- | --- |
+| `project.create`, `key.create` | Worker, Project DO | |
+| `auth.failed` | Worker | path only |
+| `request.error` | Worker | method, path, status, error, ms |
+| `machine.create` | Machine | kind, `from` checkpoint for branches/forks |
+| `machine.boot`, `machine.restore`, `machine.ready` | Machine | `bootMs` (in-object timing, see below) |
+| `machine.restore_failed` | Machine | snapshot could not resume (other kernel build); cold boots the same disk |
+| `machine.exec` | Machine | exit code, pre-exec checkpoint |
+| `checkpoint.create` | Machine | reason, `bytesNew`, `chunksNew`, `bytesTotal` |
+| `checkpoint.export` | Machine | chunks named, uploaded to R2, pinned |
+| `checkpoint.failed`, `checkpoint.sync_failed` | Machine | snapshot retried 5 times first |
+| `machine.rewind`, `machine.restart` | Machine | |
+| `machine.branch`, `share.create`, `share.revoke` | Worker | |
+| `machine.hydrated` | Machine | branch or fork no longer needs R2 |
+| `job.start`, `job.done`, `job.poll_failed` | Machine | |
+| `machine.resume` | Machine | alarm found no kernel (after eviction, deploy, abort) |
+| `machine.sleep` | Machine | idle checkpoint taken, object aborted |
+| `machine.expired`, `machine.delete` | Machine | forks at TTL; deletes |
+| `machine.ttl` | Machine | fork or helper expiry time |
+| `terminal.open` | Machine | |
+| `diff.done`, `diff.script` | helper Machine | `diff.script` when the helper's shell failed or found nothing |
+| `disk.error` | Machine | a block request failed |
+| `machine.exited` | Machine | the kernel ended (kernel panic, wasm trap) |
+| `gc.run`, `gc.shared` | Machine, cron | manifests and chunks deleted |
+
+## Where to look
+
+- **A request failed**: the response's `trace`; search it in Workers Logs
+  (dashboard, Workers > backspin-dev > Logs) or `wrangler tail backspin-dev
+  --format json`.
+- **A machine misbehaves**: filter by `machine`; the sequence of
+  `machine.*` and `checkpoint.*` events tells boots, restores and sleeps.
+- **Timing**: inside a Durable Object `Date.now()` and `performance.now()`
+  advance only at I/O, so in-object durations (`bootMs`, `ms` of exec)
+  undercount CPU-bound work. Measure from the client (`scripts/e2e.ts`
+  does) for real latencies.
+
+## Common failure signatures
+
+| Signature | Meaning | What to do |
+| --- | --- | --- |
+| `request.error` 503 `checkpoint failed: snapshot: ... in flight` | the guest had I/O in flight five times in a row | retry; long-running `exec` calls hold vsock, prefer jobs |
+| `machine.restore_failed` with `saved by another kernel build` | unkernel was upgraded; old snapshots cannot resume | the machine cold-boots on the checkpoint's disk: files survive, processes do not |
+| `Durable Object reset because its code was updated` / `exceeded memory` | deploy, or two kernels in one 128 MB isolate | the next tick resumes from the latest checkpoint |
+| `chunk ... is missing locally and in the shared store` | a branch read a chunk after its source's R2 chunks were swept | should not happen while `transfers/` records exist; check `gc.shared` timing |
+| `distro image ... is missing from R2` | image not uploaded | `images/upload-alpine.sh --remote` |
+| exec hangs then times out | guest waiting on input or deadlocked | `GET /jobs`, or rewind |
