@@ -1,7 +1,38 @@
 # Tech stack
 
+Versions as pinned in the lockfile on 2026-12-01.
+
 | Dependency | Version | Why | What breaks if it changes |
 | --- | --- | --- | --- |
 | TypeScript | 7.0.2 | strict typing across all packages | typecheck only; no emitted runtime code depends on it |
-| pnpm | 10.33.0 | workspaces | install and scripts |
-| Node | >= 24 | CLI runtime, `node:sqlite` for the Node adapter | Node adapter and CLI |
+| pnpm | 10.33.0 | workspaces, `patchedDependencies` for the unkernel patch | install, the SDK patch |
+| Node | >= 24 | CLI runtime; `node:sqlite` for the self-hosted core adapter | Node adapter and CLI |
+| vitest | 5.1.2 | one runner for Node and workerd tests | all tests |
+| @cloudflare/vitest-plugin | 1.10.2 | runs the same core suite inside a Durable Object (successor of vitest-pool-workers) | the workers test project |
+| @cloudflare/workers-types | 5.20261129.1 | types for the workers test harness | typecheck |
+| fast-check | 4.11.0 | property tests for retention and GC | those tests |
+| unkernel | 0.3.0-261130-3ef745b + patch | Linux kernel in wasm and its JS SDK | everything in the Machine DO; see the patch below |
+
+## The unkernel patch
+
+`patches/unkernel@0.3.0-261130-3ef745b.patch` (pnpm `patchedDependencies`)
+changes the published SDK minimally so it runs in workerd and inside a
+128 MB isolate. Each item is a candidate to upstream; the workerd fixes
+follow ivarvong/unkernel's fork (MIT), re-done against the npm build.
+
+1. `exports["./core"]`: the shared core chunk, so a Worker can call
+   `createKernelOn()` with its own platform instead of the web entry
+   (which resolves `import.meta.url` assets at load time).
+2. No short `Atomics.waitAsync` idle wait in workerd: it settles outside
+   the request's I/O context and the guest stays parked.
+3. Guest monotonic clock steps 0.05 ms per read in workerd, where
+   `performance.now()` moves only at I/O; without it guest timers never
+   expire while the guest computes.
+4. Yield to the event loop through `setTimeout` in workerd (every 4th
+   waits 1 ms so the loop polls I/O); `setImmediate` starves timers and
+   storage confirmations.
+5. `snapshot({ commit, liveMemory: true })`: `commit` gets the live
+   memory (the kernel is held) and the free-page bitmap instead of a full
+   copy, so checkpointing a 64 MiB guest needs no extra 64 MiB.
+6. `restore: { memoryBytes, fillMemory }`: the restoring kernel fills its
+   memory from chunks directly instead of from a full-size buffer.

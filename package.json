@@ -10,5 +10,14 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "build": "pnpm -r build"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "workerd"
+    ],
+    "patchedDependencies": {
+      "unkernel@0.3.0-261130-3ef745b": "patches/unkernel@0.3.0-261130-3ef745b.patch"
+    }
   }
 }

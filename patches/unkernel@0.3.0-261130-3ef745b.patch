@@ -1,0 +1,138 @@
+diff --git a/dist/_chunks/core.mjs b/dist/_chunks/core.mjs
+index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..26da32f5e030f0b7395a65965981aad3e077514f5bccbd9a81dfff710f2dee4d 100644
+--- a/dist/_chunks/core.mjs
++++ b/dist/_chunks/core.mjs
+@@ -19735,11 +19735,22 @@ function dropStack(resumers, task) {
+ function realtimeNs() {
+ 	return BigInt(Date.now()) * 1000000n;
+ }
++let workerd;
++function isWorkerd() {
++	return workerd ??= globalThis.navigator?.userAgent === "Cloudflare-Workers";
++}
++const WORKERD_CLOCK_STEP_MS = .05;
++let guestClockLast = 0;
++function guestNowMs() {
++	const real = performance.now();
++	if (!isWorkerd()) return real;
++	return guestClockLast = Math.max(guestClockLast + WORKERD_CLOCK_STEP_MS, real);
++}
+ let shortWaitWord;
+ const SHORT_WAIT_MS = 4;
+ function shortWait(done, ms) {
+ 	if (shortWaitWord === void 0) try {
+-		shortWaitWord = typeof Atomics.waitAsync === "function" ? new Int32Array(new SharedArrayBuffer(4)) : null;
++		shortWaitWord = typeof Atomics.waitAsync === "function" && !isWorkerd() ? new Int32Array(new SharedArrayBuffer(4)) : null;
+ 	} catch {
+ 		shortWaitWord = null;
+ 	}
+@@ -19749,7 +19760,9 @@ function shortWait(done, ms) {
+ }
+ let yieldChannel;
+ const yieldWaiters = [];
++let workerdYields = 0;
+ function yieldToEventLoop() {
++	if (isWorkerd()) return new Promise((r) => setTimeout(r, ++workerdYields % 4 ? 0 : 1));
+ 	if (typeof setImmediate === "function") return new Promise((r) => setImmediate(r));
+ 	if (!yieldChannel) {
+ 		const ch = new MessageChannel();
+@@ -19796,7 +19809,7 @@ var WasiHost = class {
+ 		this.u8Cache = null;
+ 	}
+ 	monotonicMs() {
+-		return performance.now() + this.monoOffset;
++		return guestNowMs() + this.monoOffset;
+ 	}
+ 	clockNs(id) {
+ 		return id === CLOCK_REALTIME ? realtimeNs() : BigInt(Math.round(this.monotonicMs() * 1e6));
+@@ -19947,7 +19960,7 @@ var WasiHost = class {
+ 				if (id > CLOCK_THREAD_CPUTIME) return ERRNO.INVAL;
+ 				const p = k.poller;
+ 				if (p !== null) p.poll();
+-				const ns = Math.round((performance.now() + w.monoOffset) * 1e6);
++				const ns = Math.round((guestNowMs() + w.monoOffset) * 1e6);
+ 				dv.setUint32(time, ns >>> 0, true);
+ 				dv.setUint32(time + 4, Math.floor(ns / 4294967296), true);
+ 				return ERRNO.SUCCESS;
+@@ -22612,7 +22625,8 @@ var Kernel = class Kernel {
+ 			});
+ 		});
+ 	}
+-	snapshot({ stop = false, commit, commitTimeoutMs = SNAPSHOT_COMMIT_TIMEOUT_MS, hold, dropCaches = stop || !!commit } = {}) {
++	snapshot({ stop = false, commit, commitTimeoutMs = SNAPSHOT_COMMIT_TIMEOUT_MS, hold, dropCaches = stop || !!commit, liveMemory = false } = {}) {
++		if (liveMemory && !commit) return Promise.reject(/* @__PURE__ */ new TypeError("snapshot: liveMemory needs commit"));
+ 		if (this.irqAddr === void 0 || this.result) return Promise.reject(/* @__PURE__ */ new Error("snapshot: the kernel is not running"));
+ 		if (this.snapshotWaiter || this.snapshotHeld) return Promise.reject(/* @__PURE__ */ new Error("snapshot: one is in progress"));
+ 		if (commit !== void 0 && typeof commit !== "function") return Promise.reject(/* @__PURE__ */ new TypeError("snapshot: commit must be a function"));
+@@ -22637,7 +22651,8 @@ var Kernel = class Kernel {
+ 			stop: stop || !!commit,
+ 			commit,
+ 			commitTimeoutMs: Math.max(0, Number(commitTimeoutMs) || 0),
+-			hold
++			hold,
++			liveMemory
+ 		});
+ 		this.setIrqBits(256 | (dropCaches ? 2048 : 0));
+ 		this.wake();
+@@ -22648,11 +22663,12 @@ var Kernel = class Kernel {
+ 		if (!this.exports?.kw_resume) throw new Error("snapshot: this kernel cannot resume one (no kw_resume)");
+ 		if (s.fingerprint !== this.fingerprint) throw new Error(`snapshot: saved by another kernel build ("${s.fingerprint}", this one is "${this.fingerprint}")`);
+ 		const end = this.exports._end;
+-		restoreSnapshotMemory(this.u8(), s.memory, end instanceof WebAssembly.Global ? Number(end.value) : void 0);
++		if (s.fillMemory) s.fillMemory(this.u8());
++		else restoreSnapshotMemory(this.u8(), s.memory, end instanceof WebAssembly.Global ? Number(end.value) : void 0);
+ 		const resized = !!this.consoleSize && this.consoleSize !== s.consoleSize;
+ 		this.dv().setUint32(this.irqAddr, resized ? 2 : 0, true);
+ 		if (!this.consoleSize) this.consoleSize = s.consoleSize;
+-		this.wasi.monoOffset = s.monotonicMs - performance.now();
++		this.wasi.monoOffset = s.monotonicMs - guestNowMs();
+ 		this.restoreDevices(s.devices ?? {});
+ 	}
+ 	devicesPresent() {
+@@ -22735,7 +22751,11 @@ var Kernel = class Kernel {
+ 			fingerprint: this.fingerprint,
+ 			cpus: this.cpus,
+ 			memory64: this.memory64,
+-			...copySnapshotMemory(this.u8(), freeBits ? this.u8().subarray(Number(freeMap), Number(freeMap) + Math.ceil(Number(freeBits) / 8)) : null, Number(freeBits ?? 0)),
++			...w.liveMemory ? {
++				memory: this.u8(),
++				freeBytes: 0,
++				freePages: freeBits ? this.u8().slice(Number(freeMap), Number(freeMap) + Math.ceil(Number(freeBits) / 8)) : null
++			} : copySnapshotMemory(this.u8(), freeBits ? this.u8().subarray(Number(freeMap), Number(freeMap) + Math.ceil(Number(freeBits) / 8)) : null, Number(freeBits ?? 0)),
+ 			monotonicMs: this.wasi.monotonicMs(),
+ 			consoleSize: this.consoleSize,
+ 			input,
+@@ -22944,7 +22964,7 @@ var Kernel = class Kernel {
+ 			const why = snapshotCpuMismatch(restore, this.cpus) ?? snapshotDiskMismatch(restore.disks ?? [], this.block.disks) ?? snapshotDeviceMismatch(restore.devices ?? {}, this.devicesPresent(), this.opts.net?.mac) ?? (this.camera.enabled ? this.camera.restoreMismatch(restore.devices?.camera) : null);
+ 			if (why) throw new Error(`snapshot: ${why}`);
+ 		}
+-		const memoryMiB = restore ? restore.memory.byteLength / 1048576 : this.opts.memoryMiB ?? 2048;
++		const memoryMiB = restore ? (restore.memoryBytes ?? restore.memory.byteLength) / 1048576 : this.opts.memoryMiB ?? 2048;
+ 		const bundled = bundledBoot(module);
+ 		const initrd = restore ? null : this.opts.initrd === void 0 ? bundled.initrd : this.opts.initrd;
+ 		const cmdline = this.opts.cmdline ?? bundled.cmdline ?? "";
+@@ -22953,7 +22973,7 @@ var Kernel = class Kernel {
+ 		this.memory64 = restore ? restore.memory64 : guessed ? moduleIsMemory64(module) : !!this.opts.memory64;
+ 		this.sharedMemory = moduleIsSharedMemory(module);
+ 		if (restore) {
+-			this.memory = Kernel.newMemory(restore.memory.byteLength / 65536, this.memory64, this.sharedMemory);
++			this.memory = Kernel.newMemory((restore.memoryBytes ?? restore.memory.byteLength) / 65536, this.memory64, this.sharedMemory);
+ 			this.onStage("memory", {
+ 				mib: memoryMiB,
+ 				requestedMiB: memoryMiB,
+diff --git a/package.json b/package.json
+index a0c7e58e394fed79cbb0705d45af2a4d7b75fc1680a7713f465a3be511371e61..bda15de9c23f4b1e12d6eb6f2cdab632009c706751861ecb5f24a62ddb06bbc9 100644
+--- a/package.json
++++ b/package.json
+@@ -33,7 +33,10 @@
+     "./virgl.mjs": "./dist/virgl.mjs",
+     "./virgl.wasm": "./dist/virgl.wasm",
+     "./kwvk-naga.wasm": "./dist/kwvk-naga.wasm",
+-    "./package.json": "./package.json"
++    "./package.json": "./package.json",
++    "./core": {
++      "default": "./dist/_chunks/core.mjs"
++    }
+   },
+   "types": "./dist/node.d.mts",
+   "bin": {
