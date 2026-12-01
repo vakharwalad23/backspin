@@ -8,7 +8,7 @@
       router, auth, static assets (packages/web), MCP endpoint, hourly cron
           |  Durable Object RPC (+ fetch for WebSocket upgrades)
     Project DO (one per project)        Machine DO (one per machine, fork, diff helper)
-      API key hashes, machine list,       unkernel kernel (jit off, 64 MiB guest)
+      API key hashes, machine list,       unkernel kernel (jit off, 48 MiB guest)
       share list                          data disk = ChunkedDisk over its SQLite
                                           checkpoint engine (packages/core)
           |                                       |

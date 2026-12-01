@@ -15,7 +15,7 @@ own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
 | --- | --- | --- |
 | `POST /v1/projects` (admin token) | `{ label? }` | `{ project, key }` |
 | `GET /v1/machines` | | `[{ id, name, createdMs, parentMachine, parentCheckpoint }]` |
-| `POST /v1/machines` | `{ name?, memoryMiB? (32-96) }` | MachineInfo |
+| `POST /v1/machines` | `{ name?, memoryMiB? (48-96) }` | MachineInfo |
 | `GET /v1/machines/:id` | | MachineInfo |
 | `DELETE /v1/machines/:id` | | `{ ok }` |
 | `POST /v1/machines/:id/wake` | | MachineInfo |
@@ -42,7 +42,8 @@ Checkpoint: `{ id, parent, createdMs, uptimeMs, reason, label, bytesNew,
 bytesTotal, chunksNew, chunksTotal, pinned }`. `reason` is one of `boot`,
 `manual`, `exec`, `periodic`, `prompt`, `idle`, `job`, `branch`,
 `rewind`. MachineInfo: `{ id, name, kind, state, createdMs, expiresMs,
-head, checkpoints, storedChunks, storedBytes, jobs }`.
+head, checkpoints, storedChunks, storedBytes, written: { rows, bytes, chunks },
+jobs }` (`written` counts SQLite writes since the object last started).
 
 Terminal stream: binary frames are terminal bytes both ways; a text frame
 `{"type":"resize","cols":N,"rows":N}` resizes; other text frames are input.

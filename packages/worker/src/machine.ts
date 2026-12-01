@@ -45,6 +45,8 @@ export interface MachineInfo {
 	checkpoints: number;
 	storedChunks: number;
 	storedBytes: number;
+	/** SQLite rows and bytes this object wrote since it last started (chunks, disk map, manifests, meta; alarms excluded). */
+	written: { rows: number; bytes: number; chunks: number };
 	jobs: JobInfo[];
 }
 
@@ -176,6 +178,7 @@ export class Machine extends DurableObject<Env> {
 			checkpoints: this.store.listManifests().length,
 			storedChunks: totals.count,
 			storedBytes: totals.bytes,
+			written: { rows: this.store.stats.rowsWritten, bytes: this.store.stats.bytesWritten, chunks: this.store.stats.chunksWritten },
 			jobs: this.jobs(),
 		};
 	}
@@ -469,7 +472,7 @@ export class Machine extends DurableObject<Env> {
 			chunks: this.chunks, map: new Map(m.disk.entries), gen: 0, readOnly: true,
 		});
 		const vm = await startKernel({
-			memoryMiB: 48,
+			memoryMiB: DEFAULT_MEMORY_MIB,
 			cmdline: "console=hvc0 rdinit=/init kw.root=base",
 			disks: [new ImageDisk(image, "image") as never, ro(ma, "a") as never, ro(mb, "b") as never],
 		});

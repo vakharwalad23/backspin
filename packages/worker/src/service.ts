@@ -71,7 +71,8 @@ export class Service {
 	async createMachine(opts: { name?: string; memoryMiB?: number; from?: { machine: string; manifest: WireManifest } } = {}): Promise<MachineInfo> {
 		const id = `m${randomId(6)}`;
 		const memoryMiB = opts.memoryMiB ?? DEFAULT_MACHINE.memoryMiB;
-		if (!Number.isInteger(memoryMiB) || memoryMiB < 32 || memoryMiB > 96) throw new ApiError(400, "memoryMiB must be 32-96");
+		// The kernel needs 46 MiB for its initrd at boot.
+		if (!Number.isInteger(memoryMiB) || memoryMiB < 48 || memoryMiB > 96) throw new ApiError(400, "memoryMiB must be 48-96");
 		const name = (opts.name ?? id).slice(0, 64);
 		const cfg: MachineConfig = {
 			id, project: this.project, name, kind: "machine", memoryMiB: opts.from ? opts.from.manifest.memory.bytes / 1048576 : memoryMiB,

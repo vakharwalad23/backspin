@@ -99,8 +99,9 @@ returns the checkpoint id, so an agent can undo any step with `rewind`.
   Open connections reset on rewind and restart.
 - **Interpreter only.** workerd cannot compile wasm at run time, so
   unkernel's JIT is off: guest code runs about 2x slower than with it.
-- **64 MiB guest memory** (32-96 configurable); one 128 MB isolate can host
-  several Durable Objects, so larger guests risk out-of-memory resets.
+- **48 MiB guest memory** by default (36 MiB usable; 48-96 with
+  `memoryMiB`). One 128 MB isolate can host several Durable Objects, so
+  larger guests risk out-of-memory resets when two land together.
 - **Eviction loses at most one checkpoint interval plus one tick** (30 s +
   10 s by default) of guest work; idle sleeps lose nothing.
 - **Rewind restarts the object**: open terminals reconnect; TCP connections

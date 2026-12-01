@@ -7,7 +7,8 @@ export type Vm = KernelInstance;
 // Measured 2026-12-02: 16 KiB rewrites ~2.5x fewer bytes than 64 KiB per checkpoint for ~2.5x the rows (docs/architecture.md).
 export const MEMORY_CHUNK = 16384;
 export const DISK_CHUNK = 65536;
-export const DEFAULT_MEMORY_MIB = 64;
+// Several objects can share one 128 MB isolate; 48 MiB (36 usable) still runs apk and python3.
+export const DEFAULT_MEMORY_MIB = 48;
 
 let template: Promise<{ size: number; template: DiskTemplate }> | null = null;
 
