@@ -28,6 +28,8 @@ export interface CaptureOptions {
 	label?: string | null;
 	parent: string | null;
 	chunkSize: number;
+	/** Guest monotonic clock at boot; uptime is measured from it. */
+	monoOriginMs: number;
 	nowMs?: number;
 	/** Chunk bytes the store wrote since the previous checkpoint (disk flushes in between). */
 	diskBytesSince?: number;
@@ -83,7 +85,7 @@ export async function captureCheckpoint(store: MachineStore, snap: LiveSnapshot,
 		id: newCheckpointId(nowMs),
 		parent: opts.parent,
 		createdMs: nowMs,
-		uptimeMs: Math.round(snap.monotonicMs),
+		uptimeMs: Math.max(0, Math.round(snap.monotonicMs - opts.monoOriginMs)),
 		reason: opts.reason,
 		label: opts.label ?? null,
 		memory: { bytes: memory.byteLength, chunkSize: opts.chunkSize, hashes: mem.hashes },

@@ -117,3 +117,21 @@ function fromBase64(s: string): Uint8Array {
 	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
 	return out;
 }
+
+/** A manifest as JSON for RPC and R2 (branch, share and diff transfers). */
+export interface WireManifest extends Omit<Manifest, "disk"> {
+	disk: Omit<DiskMap, "entries"> & { entries: Array<[number, string]> };
+}
+
+export function toWire(m: Manifest): WireManifest {
+	return { ...m, disk: { ...m.disk, entries: [...m.disk.entries] } };
+}
+
+const HEX32 = /^[0-9a-f]{32}$/;
+
+export function fromWire(w: WireManifest): Manifest {
+	if (!w || typeof w.id !== "string" || !isCheckpointReason(w.reason)) throw new Error("not a checkpoint manifest");
+	if (!Array.isArray(w.memory?.hashes) || !w.memory.hashes.every((h) => HEX32.test(h))) throw new Error("bad memory chunk list");
+	if (!Array.isArray(w.disk?.entries) || !w.disk.entries.every(([k, h]) => Number.isInteger(k) && HEX32.test(h))) throw new Error("bad disk map");
+	return { ...w, disk: { ...w.disk, entries: new Map(w.disk.entries) } };
+}
