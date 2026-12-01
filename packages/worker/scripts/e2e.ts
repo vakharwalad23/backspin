@@ -11,7 +11,7 @@ const outFile = outIdx >= 0 ? argv[outIdx + 1] : undefined;
 const only = argv.filter((a, i) => !a.startsWith("--") && (outIdx < 0 || i !== outIdx + 1));
 
 interface Checkpoint { id: string; createdMs: number; reason: string; bytesNew: number; bytesTotal: number; chunksNew: number; chunksTotal: number }
-interface Info { id: string; head: string | null; state: string; storedBytes: number; storedChunks: number; checkpoints: number; jobs: Array<{ id: string; done: boolean; exitCode: number | null }> }
+interface Info { id: string; head: string | null; state: string; storedBytes: number; storedChunks: number; checkpoints: number; written: { rows: number; bytes: number; chunks: number }; jobs: Array<{ id: string; done: boolean; exitCode: number | null }> }
 interface ExecResult { stdout: string; stderr: string; exitCode: number | null; checkpoint: string | null }
 
 const report: Record<string, unknown> = { base: BASE, startedAt: new Date().toISOString() };
@@ -255,6 +255,27 @@ const tests: Record<string, () => Promise<void>> = {
 		const info = await api<Info>("GET", `/v1/machines/${m.id}`);
 		report.dedupe = { idle, light, heavy, stored: { bytes: info.storedBytes, chunks: info.storedChunks, checkpoints: info.checkpoints } };
 		check("dedupe: an idle checkpoint writes far less than its size", idle.bytesNewAvg < idle.bytesTotalAvg / 4, JSON.stringify(idle));
+		await api("DELETE", `/v1/machines/${m.id}`);
+	},
+
+	/** Five minutes of light interactive use: the basis of the README cost note. */
+	async cost() {
+		const m = await create("e2e-cost");
+		const start = await api<Info>("GET", `/v1/machines/${m.id}`);
+		const t0 = now();
+		while (now() - t0 < 300_000) {
+			await exec(m.id, "echo $RANDOM >> /root/notes.txt; ls /root > /dev/null");
+			await sleep(10_000);
+		}
+		const wallS = (now() - t0) / 1000;
+		const end = await api<Info>("GET", `/v1/machines/${m.id}`);
+		const tl = await api<Checkpoint[]>("GET", `/v1/machines/${m.id}/checkpoints`);
+		const ticks = Math.round(wallS / 10);
+		report.cost = {
+			wallS: Math.round(wallS), checkpoints: tl.length, rowsWritten: end.written.rows - start.written.rows, alarmRows: ticks,
+			bytesWritten: end.written.bytes - start.written.bytes, storedBytes: end.storedBytes, storedChunks: end.storedChunks,
+		};
+		check("cost scenario ran", tl.length >= 8, JSON.stringify(report.cost));
 		await api("DELETE", `/v1/machines/${m.id}`);
 	},
 
