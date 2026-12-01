@@ -20,6 +20,7 @@ Start with [README.md](README.md) for usage, then `docs/`:
 | --- | --- |
 | `packages/core` | runtime-agnostic engine: chunking, manifests, checkpoint, restore, GC, retention, storage interfaces; Node (`src/node`) and Durable Object (`src/cloudflare`) storage adapters |
 | `packages/worker` | Worker, Machine and Project Durable Objects, REST API, MCP endpoint, R2 adapters, `scripts/e2e.ts` |
+| `packages/cli` | `backspin` CLI (Node 24, no dependencies; `src/cli.ts` commands, `src/bin.ts` entry) |
 | `packages/web` | web UI (plain TypeScript + xterm, bundled by esbuild into `dist/`, served as Worker assets) |
 | `patches/` | the pnpm patch to the published unkernel SDK (docs/tech-stack.md lists each change) |
 | `images/` | `upload-alpine.sh`: puts the pinned Alpine image into R2 |
@@ -34,6 +35,7 @@ images/upload-alpine.sh --local     # once, for wrangler dev's local R2
 pnpm --filter @backspin/worker dev  # builds the web UI, then wrangler dev on :8787
 pnpm --filter @backspin/worker deploy   # backspin-dev (needs images/upload-alpine.sh --remote once)
 BACKSPIN_URL=... BACKSPIN_KEY=... node packages/worker/scripts/e2e.ts [test...]   # end-to-end checks and measurements
+pnpm --filter backspin build && node packages/cli/dist/bin.js --help   # the CLI
 ```
 
 Local secrets go in `packages/worker/.dev.vars` (`ADMIN_TOKEN=...`), never

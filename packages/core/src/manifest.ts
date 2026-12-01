@@ -1,4 +1,5 @@
 import { HASH_BYTES, fromHex, toHex } from "./hash.ts";
+import type { ChunkLocation } from "./storage.ts";
 
 /** A chunk that reads as zeros: never stored. */
 export const ZERO_HASH = "0".repeat(HASH_BYTES * 2);
@@ -118,13 +119,21 @@ function fromBase64(s: string): Uint8Array {
 	return out;
 }
 
-/** A manifest as JSON for RPC and R2 (branch, share and diff transfers). */
+/** A manifest as JSON for RPC and R2 (branch, share and diff transfers), with where its chunks sit in the shared tier. */
 export interface WireManifest extends Omit<Manifest, "disk"> {
 	disk: Omit<DiskMap, "entries"> & { entries: Array<[number, string]> };
+	/** [hash, pack, offset, length] for every stored chunk the receiver may need. */
+	locations?: Array<[string, string, number, number]>;
 }
 
-export function toWire(m: Manifest): WireManifest {
-	return { ...m, disk: { ...m.disk, entries: [...m.disk.entries] } };
+export function toWire(m: Manifest, locations?: ReadonlyMap<string, ChunkLocation>): WireManifest {
+	const w: WireManifest = { ...m, disk: { ...m.disk, entries: [...m.disk.entries] } };
+	if (locations) w.locations = [...locations].map(([h, l]) => [h, l.pack, l.offset, l.length]);
+	return w;
+}
+
+export function wireLocations(w: WireManifest): Map<string, ChunkLocation> {
+	return new Map((w.locations ?? []).map(([h, pack, offset, length]) => [h, { pack, offset, length }]));
 }
 
 const HEX32 = /^[0-9a-f]{32}$/;
@@ -133,5 +142,7 @@ export function fromWire(w: WireManifest): Manifest {
 	if (!w || typeof w.id !== "string" || !isCheckpointReason(w.reason)) throw new Error("not a checkpoint manifest");
 	if (!Array.isArray(w.memory?.hashes) || !w.memory.hashes.every((h) => HEX32.test(h))) throw new Error("bad memory chunk list");
 	if (!Array.isArray(w.disk?.entries) || !w.disk.entries.every(([k, h]) => Number.isInteger(k) && HEX32.test(h))) throw new Error("bad disk map");
-	return { ...w, disk: { ...w.disk, entries: new Map(w.disk.entries) } };
+	if (w.locations && !w.locations.every(([h, p, o, l]) => HEX32.test(h) && /^packs\/[0-9a-f]{32}$/.test(p) && Number.isInteger(o) && Number.isInteger(l))) throw new Error("bad chunk locations");
+	const { locations: _l, ...m } = w;
+	return { ...m, disk: { ...w.disk, entries: new Map(w.disk.entries) } };
 }

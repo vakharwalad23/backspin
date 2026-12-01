@@ -2,7 +2,7 @@ import { HASH_BYTES, toHex } from "./hash.ts";
 import type { MachineStore } from "./machine-store.ts";
 import { ZERO_HASH } from "./manifest.ts";
 import { selectRetained, type RetentionPolicy } from "./retention.ts";
-import type { RemoteChunkStore } from "./storage.ts";
+import type { PackStore } from "./storage.ts";
 
 /** Every chunk hash a stored manifest or the live disk map still needs. */
 export function liveChunks(store: MachineStore, extra: Iterable<string> = []): Set<string> {
@@ -34,16 +34,17 @@ export function collect(store: MachineStore, policy: RetentionPolicy, nowMs: num
 	const live = liveChunks(store);
 	const dead = store.chunkHashes().filter((h) => !live.has(h));
 	store.deleteChunks(dead);
+	store.deleteRemote({ hashesNotIn: live });
 	return { manifestsDeleted: drop.length, chunksDeleted: dead.length, chunksKept: live.size };
 }
 
 /**
- * Mark-sweep over the shared tier. `graceMs` spares recent uploads that a
- * transfer may not have recorded yet.
+ * Mark-sweep over the shared tier's packs. `graceMs` spares recent uploads
+ * that a transfer may not have recorded yet.
  */
-export async function sweepRemote(remote: RemoteChunkStore, live: ReadonlySet<string>, nowMs: number, graceMs: number): Promise<number> {
+export async function sweepPacks(packs: PackStore, live: ReadonlySet<string>, nowMs: number, graceMs: number): Promise<number> {
 	const dead: string[] = [];
-	for await (const { hash, uploadedMs } of remote.list()) if (!live.has(hash) && nowMs - uploadedMs > graceMs) dead.push(hash);
-	for (let i = 0; i < dead.length; i += 1000) await remote.delete(dead.slice(i, i + 1000));
+	for await (const { key, uploadedMs } of packs.list()) if (!live.has(key) && nowMs - uploadedMs > graceMs) dead.push(key);
+	for (let i = 0; i < dead.length; i += 1000) await packs.delete(dead.slice(i, i + 1000));
 	return dead.length;
 }

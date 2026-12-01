@@ -1,25 +1,31 @@
-import type { RemoteChunkStore, Sql } from "../src/storage.ts";
+import type { PackStore, Sql } from "../src/storage.ts";
 
 export type WithSql = <T>(fn: (sql: Sql) => Promise<T> | T) => Promise<T>;
 
-export function memoryRemote(): RemoteChunkStore & { data: Map<string, { data: Uint8Array; uploadedMs: number }> } {
+export function memoryPacks(): PackStore & { data: Map<string, { data: Uint8Array; uploadedMs: number }>; puts: number } {
 	const data = new Map<string, { data: Uint8Array; uploadedMs: number }>();
-	return {
+	const store = {
 		data,
-		async has(hashes) {
-			return new Set(hashes.filter((h) => data.has(h)));
+		puts: 0,
+		async put(key: string, bytes: Uint8Array) {
+			store.puts++;
+			data.set(key, { data: bytes.slice(), uploadedMs: Date.now() });
 		},
-		async get(hash) {
-			return data.get(hash)?.data ?? null;
+		async get(key: string) {
+			return data.get(key)?.data ?? null;
 		},
-		async put(hash, bytes) {
-			data.set(hash, { data: bytes.slice(), uploadedMs: Date.now() });
+		async getRange(key: string, offset: number, length: number) {
+			return data.get(key)?.data.slice(offset, offset + length) ?? null;
 		},
-		async delete(hashes) {
-			for (const h of hashes) data.delete(h);
+		async exists(keys: readonly string[]) {
+			return new Set(keys.filter((k) => data.has(k)));
+		},
+		async delete(keys: readonly string[]) {
+			for (const k of keys) data.delete(k);
 		},
 		async *list() {
-			for (const [hash, v] of data) yield { hash, uploadedMs: v.uploadedMs };
+			for (const [key, v] of data) yield { key, uploadedMs: v.uploadedMs };
 		},
 	};
+	return store;
 }

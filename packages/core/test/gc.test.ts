@@ -1,10 +1,10 @@
 import { withSql } from "#harness";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { collect, liveChunks, sweepRemote } from "../src/gc.ts";
+import { collect, liveChunks, sweepPacks } from "../src/gc.ts";
 import { MachineStore } from "../src/machine-store.ts";
 import { ZERO_HASH, manifestHashes, type Manifest } from "../src/manifest.ts";
-import { memoryRemote } from "./harness.ts";
+import { memoryPacks } from "./harness.ts";
 
 const h = (n: number) => n.toString(16).padStart(32, "0");
 const NOW = 1_800_000_000_000;
@@ -54,12 +54,22 @@ describe("gc", () => {
 		})), { numRuns: 60 });
 	});
 
-	it("sweeps only unreferenced remote chunks past the grace period", () => withSql(async () => {
-		const remote = memoryRemote();
-		for (const n of [1, 2, 3]) await remote.put(h(n), new Uint8Array([n]));
-		remote.data.get(h(3))!.uploadedMs = NOW;
-		for (const n of [1, 2]) remote.data.get(h(n))!.uploadedMs = NOW - 7_200_000;
-		expect(await sweepRemote(remote, new Set([h(1)]), NOW, 3_600_000)).toBe(1);
-		expect([...remote.data.keys()].sort()).toEqual([h(1), h(3)]);
+	it("sweeps only unreferenced packs past the grace period", () => withSql(async () => {
+		const packs = memoryPacks();
+		const k = (n: number) => `packs/${h(n)}`;
+		for (const n of [1, 2, 3]) await packs.put(k(n), new Uint8Array([n]));
+		packs.data.get(k(3))!.uploadedMs = NOW;
+		for (const n of [1, 2]) packs.data.get(k(n))!.uploadedMs = NOW - 7_200_000;
+		expect(await sweepPacks(packs, new Set([k(1)]), NOW, 3_600_000)).toBe(1);
+		expect([...packs.data.keys()].sort()).toEqual([k(1), k(3)]);
+	}));
+
+	it("drops shared-tier locations of chunks nothing needs any more", () => withSql((sql) => {
+		const store = new MachineStore(sql);
+		store.putChunk(h(1), new Uint8Array([1]));
+		store.writeHead(new Map([[0, h(1)]]));
+		store.putRemote([[h(1), { pack: "packs/a", offset: 0, length: 1 }], [h(2), { pack: "packs/a", offset: 1, length: 1 }]]);
+		collect(store, { keepLast: 1, hourlyHours: 0, dailyDays: 0 }, NOW, new Set());
+		expect([...store.remoteLocations([h(1), h(2)]).keys()]).toEqual([h(1)]);
 	}));
 });

@@ -1,8 +1,8 @@
-import { sweepRemote } from "@backspin/core/gc";
+import { sweepPacks } from "@backspin/core/gc";
 import type { Logger } from "@backspin/core/log";
-import { fromWire, manifestHashes, type WireManifest } from "@backspin/core/manifest";
+import type { WireManifest } from "@backspin/core/manifest";
 import type { Env } from "./env.ts";
-import { r2ChunkStore } from "./r2-chunks.ts";
+import { r2PackStore } from "./r2-packs.ts";
 
 const GRACE_MS = 3_600_000;
 
@@ -19,16 +19,16 @@ async function* records(bucket: R2Bucket, prefix: string): AsyncGenerator<{ key:
 }
 
 /**
- * Mark-sweep of the shared chunk tier. Live chunks are those named by an
- * unexpired share or an unfinished transfer (a branch still hydrating, a
- * diff in progress); everything else older than the grace period goes.
+ * Mark-sweep of the shared tier. Live packs are those an unexpired share or
+ * an unfinished transfer (a branch still hydrating, a diff in progress)
+ * points into; every other pack older than the grace period goes.
  * ponytail: reads every record per run; keep a live-set index if shares reach the thousands.
  */
 export async function sweepShared(env: Env, log: Logger): Promise<void> {
 	const now = Date.now();
 	const live = new Set<string>();
 	const add = (w: WireManifest) => {
-		for (const h of manifestHashes(fromWire(w))) live.add(h);
+		for (const [, pack] of w.locations ?? []) live.add(pack);
 	};
 	for await (const { key, value } of records(env.BLOBS, "shares/")) {
 		const r = value as { expiresMs: number | null; manifest: WireManifest };
@@ -45,6 +45,6 @@ export async function sweepShared(env: Env, log: Logger): Promise<void> {
 			else [r.a, r.b].forEach(add);
 		} else add(r);
 	}
-	const deleted = await sweepRemote(r2ChunkStore(env.BLOBS), live, now, GRACE_MS);
+	const deleted = await sweepPacks(r2PackStore(env.BLOBS), live, now, GRACE_MS);
 	log.log("gc.shared", { live: live.size, deleted });
 }

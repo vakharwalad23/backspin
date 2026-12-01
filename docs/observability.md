@@ -41,7 +41,7 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `machine.restore_failed` | Machine | snapshot could not resume (other kernel build); cold boots the same disk |
 | `machine.exec` | Machine | exit code, pre-exec checkpoint |
 | `checkpoint.create` | Machine | reason, `bytesNew`, `chunksNew`, `bytesTotal` |
-| `checkpoint.export` | Machine | chunks named, uploaded to R2, pinned |
+| `checkpoint.export` | Machine | chunks named, packs written to R2, pinned |
 | `checkpoint.failed`, `checkpoint.sync_failed` | Machine | snapshot retried 5 times first |
 | `machine.rewind`, `machine.restart` | Machine | |
 | `machine.branch`, `share.create`, `share.revoke` | Worker | |
@@ -77,6 +77,6 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `request.error` 503 `checkpoint failed: snapshot: ... in flight` | the guest had I/O in flight five times in a row | retry; long-running `exec` calls hold vsock, prefer jobs |
 | `machine.restore_failed` with `saved by another kernel build` | unkernel was upgraded; old snapshots cannot resume | the machine cold-boots on the checkpoint's disk: files survive, processes do not |
 | `Durable Object reset because its code was updated` / `exceeded memory` | deploy, or two kernels in one 128 MB isolate | the next tick resumes from the latest checkpoint |
-| `chunk ... is missing locally and in the shared store` | a branch read a chunk after its source's R2 chunks were swept | should not happen while `transfers/` records exist; check `gc.shared` timing |
+| `pack ... is missing from the shared tier` / `chunk ... is missing from pack` | a branch read a chunk after its pack was swept | should not happen while its `transfers/` record exists; check `gc.shared` timing |
 | `distro image ... is missing from R2` | image not uploaded | `images/upload-alpine.sh --remote` |
 | exec hangs then times out | guest waiting on input or deadlocked | `GET /jobs`, or rewind |

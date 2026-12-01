@@ -11,18 +11,22 @@ export interface Sql {
 }
 
 /**
- * The shared tier: content-addressed chunks other machines can read (R2 on
- * Cloudflare, a directory or S3 elsewhere). Keys are chunk hashes.
+ * The shared tier other machines read from (R2 on Cloudflare, a directory
+ * or S3 elsewhere): immutable packs of chunks, so a transfer is a few large
+ * writes instead of one write per chunk.
  */
-export interface RemoteChunkStore {
-	has(hashes: readonly string[]): Promise<Set<string>>;
-	get(hash: string): Promise<Uint8Array | null>;
-	put(hash: string, data: Uint8Array): Promise<void>;
-	delete(hashes: readonly string[]): Promise<void>;
-	list(): AsyncIterable<{ hash: string; uploadedMs: number }>;
+export interface PackStore {
+	put(key: string, data: Uint8Array): Promise<void>;
+	get(key: string): Promise<Uint8Array | null>;
+	getRange(key: string, offset: number, length: number): Promise<Uint8Array | null>;
+	exists(keys: readonly string[]): Promise<Set<string>>;
+	delete(keys: readonly string[]): Promise<void>;
+	list(): AsyncIterable<{ key: string; uploadedMs: number }>;
 }
 
-/** Read-only blobs with ranged reads (the distro image). */
-export interface BlobSource {
-	getRange(key: string, offset: number, length: number): Promise<Uint8Array>;
+/** Where a chunk sits in the shared tier. */
+export interface ChunkLocation {
+	pack: string;
+	offset: number;
+	length: number;
 }

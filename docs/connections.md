@@ -65,7 +65,7 @@ RPC on stubs, every method takes the trace id first.
   diff helpers: `init(cfg, fromManifest?)`, `info`, `wake`, `exec`,
   `checkpoint`, `timeline`, `resolve`, `rewind`, `restart`,
   `exportCheckpoint(id, {pin, diskOnly})`, `startJob`, `job`, `runGc`,
-  `remoteRefs`, `diffDisks(a, b)`, `destroy`, `wipe`; `fetch` for the
+  `diffDisks(a, b)`, `destroy`, `wipe`; `fetch` for the
   terminal WebSocket (with `x-trace-id`).
 
 RPC keeps only an error's message, so Machine errors read `"[status]
@@ -75,7 +75,7 @@ A manifest crosses RPC and R2 as `WireManifest` (JSON):
 `{ id, parent, createdMs, uptimeMs, reason, label, memory: { bytes,
 chunkSize, hashes: [hex32] }, disk: { size, chunkSize, gen, entries:
 [[index, hex32]] }, host: string, bytesNew, bytesTotal, chunksNew,
-chunksTotal, pinned }`. `host` is the kernel snapshot without memory,
+chunksTotal, pinned, locations: [[hex32, "packs/<hex32>", offset, length]] }`. `host` is the kernel snapshot without memory,
 Uint8Arrays as `{"$u8": base64}`. `fromWire` validates hashes and indices.
 
 ## Durable Object <-> SQLite (Machine)
@@ -89,6 +89,8 @@ Uint8Arrays as `{"$u8": base64}`. `fromWire` validates hashes and indices.
     disk_head  (idx INTEGER PK, hash TEXT)
     meta       (key PK, value): config, state, head, restore_target,
                hydrate, jobs, gen, disk_gen, mono0
+    remote     (hash PK, pack, off, len): where a chunk sits in R2 (published
+               by this machine, or imported with a branch's manifest)
 
 The all-zero hash means "zeros": never stored. A disk index with no entry
 reads from the template.
@@ -102,7 +104,7 @@ checkpoint, created_ms, expires_ms)`.
 | Key | Writer | Reader | Content |
 | --- | --- | --- | --- |
 | `images/alpine-3.24.4-1126495fedd7c694.erofs` | `images/upload-alpine.sh` | every machine, once per isolate (SHA-256 checked) | erofs image |
-| `chunks/<hash>` | `exportCheckpoint` (only missing ones, HEAD first) | branches, forks, diff helpers | one chunk |
+| `packs/<hash>` | `exportCheckpoint` (chunks not yet published; HEAD checks that recorded packs still exist) | branches, forks, diff helpers (whole pack, or a range per chunk) | concatenated chunks, ~8 MB |
 | `shares/<id>.json` | share | `/s/` routes, cron GC | `{ id, machine, checkpoint, createdMs, expiresMs, project, manifest }` |
 | `transfers/<machine>.json` | branch/fork init | cron GC | the WireManifest being hydrated |
 | `transfers/<helper>.json` | diff | cron GC | `{ id, a, b, expiresMs }` |

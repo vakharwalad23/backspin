@@ -7,14 +7,14 @@ import { ChunkedDisk } from "@backspin/core/disk";
 import { collect } from "@backspin/core/gc";
 import { createLogger, type Logger } from "@backspin/core/log";
 import { MachineStore } from "@backspin/core/machine-store";
-import { ZERO_HASH, fromWire, manifestHashes, toWire, type CheckpointReason, type Manifest, type ManifestSummary, type WireManifest } from "@backspin/core/manifest";
+import { ZERO_HASH, fromWire, manifestHashes, toWire, wireLocations, type CheckpointReason, type Manifest, type ManifestSummary, type WireManifest } from "@backspin/core/manifest";
 import { DEFAULT_RETENTION } from "@backspin/core/retention";
 import type { Env } from "./env.ts";
 import { IMAGE, ImageDisk, distroBytes } from "./image.ts";
 import { DEFAULT_MEMORY_MIB, DISK_CHUNK, MEMORY_CHUNK, dataDiskTemplate, startKernel, type Vm } from "./kernel.ts";
 import { socketsBackend } from "./net.ts";
 import { OpQueue } from "./queue.ts";
-import { r2ChunkStore } from "./r2-chunks.ts";
+import { r2PackStore } from "./r2-packs.ts";
 import { attachTerminal } from "./terminal.ts";
 
 export type MachineKind = "machine" | "fork" | "helper";
@@ -121,7 +121,7 @@ export class Machine extends DurableObject<Env> {
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.store = new MachineStore(durableSql(ctx.storage));
-		this.chunks = new ChunkSource(this.store, r2ChunkStore(env.BLOBS));
+		this.chunks = new ChunkSource(this.store, r2PackStore(env.BLOBS));
 	}
 
 	private config(): MachineConfig {
@@ -149,6 +149,7 @@ export class Machine extends DurableObject<Env> {
 		if (from) {
 			const m = fromWire(from);
 			this.store.putManifest({ ...m, pinned: true });
+			this.store.putRemote(wireLocations(from));
 			this.store.setMeta("restore_target", m.id);
 			this.store.setMeta("hydrate", m.id);
 			await this.env.BLOBS.put(`transfers/${cfg.id}.json`, JSON.stringify(from));
@@ -383,10 +384,10 @@ export class Machine extends DurableObject<Env> {
 		const m = this.store.getManifest(id);
 		if (!m) throw new MachineError(404, "no such checkpoint");
 		const hashes = opts.diskOnly ? manifestHashes({ memory: { ...m.memory, hashes: [] }, disk: m.disk }) : manifestHashes(m);
-		const uploaded = await publishChunks(this.store, r2ChunkStore(this.env.BLOBS), hashes);
+		const { locations, packsWritten } = await publishChunks(this.store, r2PackStore(this.env.BLOBS), hashes);
 		if (opts.pin) this.store.setPinned(id, true);
-		this.logger(trace).child({ checkpoint: id }).log("checkpoint.export", { chunks: hashes.size, uploaded, pin: !!opts.pin });
-		return toWire(m);
+		this.logger(trace).child({ checkpoint: id }).log("checkpoint.export", { chunks: hashes.size, packsWritten, pin: !!opts.pin });
+		return toWire(opts.diskOnly ? { ...m, memory: { ...m.memory, hashes: [] } } : m, locations);
 	}
 
 	async exec(trace: string, req: ExecRequest): Promise<ExecResponse> {
@@ -459,6 +460,8 @@ export class Machine extends DurableObject<Env> {
 	async diffDisks(trace: string, a: WireManifest, b: WireManifest): Promise<{ entries: DiffEntry[]; chunksChanged: number }> {
 		const log = this.logger(trace);
 		const ma = fromWire(a), mb = fromWire(b);
+		this.store.putRemote(wireLocations(a));
+		this.store.putRemote(wireLocations(b));
 		const tpl = await dataDiskTemplate();
 		const image = await distroBytes(this.env.BLOBS);
 		const ro = (m: Manifest, name: string) => new ChunkedDisk({
@@ -571,16 +574,21 @@ export class Machine extends DurableObject<Env> {
 		if (this.store.getMeta("hydrate")) await this.hydrateStep(trace);
 		const busy = this.jobs().some((j) => !j.done);
 		const idle = !busy && now - this.lastActivityMs > cfg.idleMs;
-		if (idle) {
-			await this.checkpointNow(trace, "idle", null);
-			this.store.setMeta("state", "sleeping");
-			await this.ctx.storage.deleteAlarm();
-			log.log("machine.sleep", { idleMs: now - this.lastActivityMs });
-			this.ctx.abort("idle");
-			return;
+		// A failed tick is logged, not thrown: the next tick retries, and a thrown alarm would back off instead.
+		try {
+			if (idle) {
+				await this.checkpointNow(trace, "idle", null);
+				this.store.setMeta("state", "sleeping");
+				await this.ctx.storage.deleteAlarm();
+				log.log("machine.sleep", { idleMs: now - this.lastActivityMs });
+				this.ctx.abort("idle");
+				return;
+			}
+			if (now - this.lastCheckpointMs >= cfg.checkpointIntervalMs) await this.checkpointNow(trace, busy ? "job" : "periodic", null);
+			if (now - this.lastGcMs >= GC_EVERY_MS) await this.runGc(trace);
+		} catch (e) {
+			log.log("tick.failed", { error: String(e) }, "warn");
 		}
-		if (now - this.lastCheckpointMs >= cfg.checkpointIntervalMs) await this.checkpointNow(trace, busy ? "job" : "periodic", null);
-		if (now - this.lastGcMs >= GC_EVERY_MS) this.gc(trace);
 	}
 
 	/** Copies a branch's remaining disk chunks from the shared tier, a slice per tick. */
@@ -612,13 +620,6 @@ export class Machine extends DurableObject<Env> {
 	/** Retention + GC on demand (also hourly while running). */
 	async runGc(trace: string): Promise<void> {
 		await this.queue.run(() => this.gc(trace));
-	}
-
-	/** Chunks this machine still expects to find in the shared tier. */
-	async remoteRefs(_trace: string): Promise<string[]> {
-		const id = this.store.getMeta("hydrate");
-		const m = id ? this.store.getManifest(id) : null;
-		return m ? [...manifestHashes(m)] : [];
 	}
 }
 

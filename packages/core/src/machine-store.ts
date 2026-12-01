@@ -7,7 +7,7 @@ import {
 	type Manifest,
 	type ManifestSummary,
 } from "./manifest.ts";
-import type { Sql, SqlValue } from "./storage.ts";
+import type { ChunkLocation, Sql, SqlValue } from "./storage.ts";
 
 const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS chunks (hash TEXT PRIMARY KEY, data BLOB NOT NULL, created_ms INTEGER NOT NULL)`,
@@ -20,6 +20,7 @@ const SCHEMA = [
 	`CREATE INDEX IF NOT EXISTS manifests_created ON manifests (created_ms)`,
 	`CREATE TABLE IF NOT EXISTS disk_head (idx INTEGER PRIMARY KEY, hash TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS remote (hash TEXT PRIMARY KEY, pack TEXT NOT NULL, off INTEGER NOT NULL, len INTEGER NOT NULL)`,
 ];
 
 export interface StoreStats {
@@ -119,6 +120,36 @@ export class MachineStore {
 	chunkTotals(): { count: number; bytes: number } {
 		const r = this.sql.exec("SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(data)), 0) AS b FROM chunks")[0];
 		return { count: num(r?.n), bytes: num(r?.b) };
+	}
+
+	/** Where chunks were published in (or imported from) the shared tier. */
+	remoteLocations(hashes: Iterable<string>): Map<string, ChunkLocation> {
+		const out = new Map<string, ChunkLocation>();
+		const list = [...hashes];
+		for (let i = 0; i < list.length; i += 90) {
+			const part = list.slice(i, i + 90);
+			for (const r of this.sql.exec(`SELECT hash, pack, off, len FROM remote WHERE hash IN (${part.map(() => "?").join(",")})`, ...part))
+				out.set(str(r.hash), { pack: str(r.pack), offset: num(r.off), length: num(r.len) });
+		}
+		return out;
+	}
+
+	putRemote(entries: Iterable<[string, ChunkLocation]>): void {
+		for (const [hash, l] of entries) {
+			this.sql.exec("INSERT INTO remote (hash, pack, off, len) VALUES (?, ?, ?, ?) ON CONFLICT (hash) DO UPDATE SET pack = excluded.pack, off = excluded.off, len = excluded.len", hash, l.pack, l.offset, l.length);
+			this.stats.rowsWritten++;
+		}
+	}
+
+	deleteRemote(where: { packs?: readonly string[]; hashesNotIn?: ReadonlySet<string> }): void {
+		for (const p of where.packs ?? []) this.sql.exec("DELETE FROM remote WHERE pack = ?", p);
+		if (where.hashesNotIn) {
+			const dead = this.sql.exec("SELECT hash FROM remote").map((r) => str(r.hash)).filter((h) => !where.hashesNotIn?.has(h));
+			for (let i = 0; i < dead.length; i += 90) {
+				const part = dead.slice(i, i + 90);
+				this.sql.exec(`DELETE FROM remote WHERE hash IN (${part.map(() => "?").join(",")})`, ...part);
+			}
+		}
 	}
 
 	headMap(): Map<number, string> {

@@ -14,7 +14,7 @@
           |                                       |
           +------------- R2 (BLOBS) --------------+
             images/  pinned Alpine erofs (read whole, cached per isolate)
-            chunks/  shared chunk tier (branch, share, diff transfers)
+            packs/   shared tier: immutable ~8 MB packs of chunks (branch, share, diff)
             shares/  share records (manifest + expiry)
             transfers/  in-flight transfers (branch hydration, diff)
 
@@ -22,7 +22,7 @@
 chunking, manifests, the SQLite schema, the chunked disk, checkpoint
 capture and restore, retention and GC. It talks to storage through a
 synchronous `Sql` interface (Durable Object SQLite or `node:sqlite`) and an
-async `RemoteChunkStore` (R2 or a directory), so the same engine and the
+async `PackStore` (R2 or a directory), so the same engine and the
 same test suite run on Node.
 
 ## Machine state
@@ -83,11 +83,14 @@ the new kernel's memory. Processes, files and the page cache come back;
 TCP connections and exec sessions in flight are reset.
 
 **Branch.** Checkpoint (or resolve) on the source, publish its chunks to
-R2 (`chunks/`, skipping ones already there), and init a new machine with
-the manifest. The new machine pins it, restores from it (memory chunks
-pulled eagerly, disk chunks on demand) and copies the rest in the
-background on alarm ticks, then drops its `transfers/` record. The two
-machines share nothing after that.
+R2 and init a new machine with the manifest and each chunk's location.
+Publishing packs chunks the source has not published yet into ~8 MB
+objects (`packs/<hash of the pack>`); chunks in packs that still exist are
+reused, and the source remembers locations in its `remote` table. The new
+machine pins the manifest, restores from it (memory chunks pulled whole
+pack by whole pack, disk chunks by range read on demand) and copies the
+rest in the background on alarm ticks, then drops its `transfers/` record.
+The two machines share nothing after that.
 
 **Diff.** Both moments' disk chunks are published; a helper Machine DO
 boots the base shell with three read-only disks (image, A, B), mounts
@@ -131,8 +134,9 @@ is part of the guest, so it survives restarts with its process.
 50, one per hour for 24 h, one per day for 30 days, plus pinned (shared,
 branch points, imported) and the head; delete the other manifests, then
 every chunk no remaining manifest or the live disk map references. The
-hourly cron sweeps `chunks/` in R2: live = chunks named by unexpired
-shares and open transfers; others older than 1 h are deleted.
+hourly cron sweeps `packs/` in R2: live = packs named by unexpired shares
+and open transfers; others older than 1 h are deleted. A source that finds
+its recorded pack gone republishes those chunks.
 
 ## Decisions
 
@@ -158,9 +162,12 @@ shares and open transfers; others older than 1 h are deleted.
   dozens of range reads.
 - **Rewind by restart.** Avoids a `dispose()` patch to the SDK and makes
   rewind, eviction recovery and deploy recovery one code path.
-- **R2 as the shared tier, on demand.** Chunks reach R2 only when a branch,
-  share or diff needs them, deduped across machines; uploading every chunk
-  as it is made would cost Class A writes for history nobody shares.
+- **R2 as the shared tier, on demand, in packs.** Chunks reach R2 only when
+  a branch, share or diff needs them. The first version wrote one object
+  per chunk (deduped across machines): a branch took 78 s and a fork 22 s
+  in production (2026-12-02), one R2 round trip per chunk. Packs of ~8 MB
+  make a transfer a handful of PUTs and GETs; dedupe is then per source
+  machine, which is where nearly all sharing happens anyway.
 - **Network through the object.** `packages/worker/src/net.ts` gives the
   SDK's user-mode TCP/IP stack a backend: TCP via `cloudflare:sockets`, DNS
   via DNS-over-HTTPS. unkernel restores a snapshot only onto the devices it

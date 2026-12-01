@@ -3,8 +3,8 @@ import { describe, expect, it } from "vitest";
 import { captureCheckpoint, restorableSnapshot } from "../src/checkpoint.ts";
 import { ChunkSource, publishChunks } from "../src/chunks.ts";
 import { MachineStore } from "../src/machine-store.ts";
-import { manifestHashes } from "../src/manifest.ts";
-import { memoryRemote } from "./harness.ts";
+import { fromWire, manifestHashes, toWire, wireLocations } from "../src/manifest.ts";
+import { memoryPacks } from "./harness.ts";
 
 const CS = 65536;
 const disk = { size: 16 * CS, chunkSize: CS, gen: 4, map: new Map<number, string>() };
@@ -55,21 +55,40 @@ describe("checkpoint", () => {
 		expect(light.bytesNew).toBe(CS);
 	}));
 
-	it("moves a checkpoint to another machine through the shared tier", () => withSql(async (sql) => {
-		const remote = memoryRemote();
+	it("moves a checkpoint to another machine through packs in the shared tier", () => withSql(async (sql) => {
+		const packs = memoryPacks();
 		const src = new MachineStore(sql);
 		const m = await captureCheckpoint(src, { memory: guestMemory(8, 3), monotonicMs: 0 }, disk, { reason: "manual", parent: null, chunkSize: CS, monoOriginMs: 0 });
-		expect(await publishChunks(src, remote, manifestHashes(m))).toBe(4);
-		expect(await publishChunks(src, remote, manifestHashes(m))).toBe(0);
+		const first = await publishChunks(src, packs, manifestHashes(m), 2 * CS);
+		expect(first.packsWritten).toBe(2);
+		expect(first.locations.size).toBe(4);
+		expect((await publishChunks(src, packs, manifestHashes(m), 2 * CS)).packsWritten).toBe(0);
+		const wire = toWire(m, first.locations);
+		const [one] = [...manifestHashes(m)];
+		const expected = src.getChunk(one!);
 		await withSql(async (sql2) => {
 			const dst = new MachineStore(sql2);
-			dst.putManifest(m);
-			const chunks = new ChunkSource(dst, remote);
-			expect(await chunks.hydrate(manifestHashes(m))).toBe(4);
+			const back = fromWire(wire);
+			dst.putManifest(back);
+			dst.putRemote(wireLocations(wire));
+			const chunks = new ChunkSource(dst, packs);
+			expect(await chunks.get(one!)).toEqual(expected);
+			expect(await chunks.hydrate(manifestHashes(back))).toBe(3);
 			const out = new Uint8Array(8 * CS);
-			restorableSnapshot(dst, m).fillMemory(out);
+			restorableSnapshot(dst, back).fillMemory(out);
 			expect(out).toEqual(guestMemory(8, 3));
 		});
+	}));
+
+	it("republishes chunks whose pack was swept from the shared tier", () => withSql(async (sql) => {
+		const packs = memoryPacks();
+		const src = new MachineStore(sql);
+		const m = await captureCheckpoint(src, { memory: guestMemory(4, 5), monotonicMs: 0 }, disk, { reason: "manual", parent: null, chunkSize: CS, monoOriginMs: 0 });
+		await publishChunks(src, packs, manifestHashes(m));
+		packs.data.clear();
+		const again = await publishChunks(src, packs, manifestHashes(m));
+		expect(again.packsWritten).toBe(1);
+		for (const l of again.locations.values()) expect(packs.data.has(l.pack)).toBe(true);
 	}));
 });
 
