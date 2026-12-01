@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { captureCheckpoint, restorableSnapshot, type LiveSnapshot } from "@backspin/core/checkpoint";
 import { ChunkSource, publishChunks } from "@backspin/core/chunks";
+import { churnBySize, pageFingerprints } from "@backspin/core/churn";
 import { durableSql } from "@backspin/core/cloudflare/do-sql";
 import { ChunkedDisk } from "@backspin/core/disk";
 import { collect } from "@backspin/core/gc";
@@ -114,6 +115,7 @@ export class Machine extends DurableObject<Env> {
 	private sinceCheckpoint = { bytes: 0, chunks: 0 };
 	private promptDirty = false;
 	private hydrating = false;
+	private prints: Uint32Array | null = null;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -280,20 +282,23 @@ export class Machine extends DurableObject<Env> {
 	}
 
 	/** Checkpoints the running machine without stopping it. */
-	async checkpoint(trace: string, reason: CheckpointReason = "manual", label: string | null = null): Promise<ManifestSummary> {
+	/** With `analyze`, also reports how many 4/16/64/256 KiB units changed since the previous analyzed checkpoint. */
+	async checkpoint(trace: string, reason: CheckpointReason = "manual", label: string | null = null, analyze = false): Promise<ManifestSummary & { churn?: Record<string, number> }> {
 		this.touch();
 		await this.ensureRunning(trace);
-		return this.checkpointNow(trace, reason, label);
+		return this.checkpointNow(trace, reason, label, analyze);
 	}
 
-	private checkpointNow(trace: string, reason: CheckpointReason, label: string | null): Promise<ManifestSummary> {
+	private checkpointNow(trace: string, reason: CheckpointReason, label: string | null, analyze = false): Promise<ManifestSummary & { churn?: Record<string, number> }> {
 		return this.queue.run(async () => {
 			const vm = this.vm, disk = this.disk;
 			if (!vm || !disk) throw new MachineError(409, "machine is not running");
 			const log = this.logger(trace);
 			// Dirty guest pages reach the disk first, so each checkpoint's disk map stands on its own (diff, cold boot).
-			await vm.exec("sync", [], { user: "root" }).catch((e: unknown) => log.log("checkpoint.sync_failed", { error: String(e) }, "warn"));
+			// The host-side sync raises an interrupt; an exec of `sync` would fork processes and churn memory.
+			if (!(await vm.sync({ timeout: 5000 }))) log.log("checkpoint.sync_failed", {}, "warn");
 			let manifest: Manifest | null = null;
+			let churn: Record<string, number> | undefined;
 			let lastError: unknown = null;
 			for (let attempt = 0; attempt < SNAP_RETRIES && !manifest; attempt++) {
 				if (attempt) await new Promise((r) => setTimeout(r, 200 * attempt));
@@ -304,6 +309,11 @@ export class Machine extends DurableObject<Env> {
 						dropCaches: false,
 						commitTimeoutMs: 120_000,
 						commit: async (snap: LiveSnapshot) => {
+							if (analyze) {
+								const next = pageFingerprints(snap.memory, snap.freePages);
+								if (this.prints) churn = churnBySize(this.prints, next);
+								this.prints = next;
+							}
 							manifest = await captureCheckpoint(this.store, snap, { size: disk.size, chunkSize: disk.chunkSize, gen: disk.gen, map: disk.map }, {
 								reason, label, parent: this.head(), chunkSize: MEMORY_CHUNK, monoOriginMs: Number(this.store.getMeta("mono0") ?? "0"),
 								diskBytesSince: since.bytes, diskChunksSince: since.chunks,
@@ -323,9 +333,9 @@ export class Machine extends DurableObject<Env> {
 			this.store.setMeta("head", m.id);
 			this.sinceCheckpoint = { bytes: 0, chunks: 0 };
 			this.lastCheckpointMs = Date.now();
-			log.child({ checkpoint: m.id }).log("checkpoint.create", { reason, bytesNew: m.bytesNew, chunksNew: m.chunksNew, bytesTotal: m.bytesTotal });
+			log.child({ checkpoint: m.id }).log("checkpoint.create", { reason, bytesNew: m.bytesNew, chunksNew: m.chunksNew, bytesTotal: m.bytesTotal, ...churn });
 			const { memory: _m, disk: _d, host: _h, ...summary } = m;
-			return summary;
+			return churn ? { ...summary, churn } : summary;
 		});
 	}
 

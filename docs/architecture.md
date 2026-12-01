@@ -62,12 +62,14 @@ dirty 64 KiB chunks in memory. On every guest flush (ext4 commits every
 second) it hashes the dirty chunks, stores new ones and updates
 `disk_head` in one transaction. Identical chunks are stored once.
 
-**Checkpoint.** In the op queue: `sync` in the guest (so the disk map is
-complete on its own), then `vm.snapshot({ liveMemory, commit, hold })`.
+**Checkpoint.** In the op queue: a host-side sync (`vm.sync()`, an
+interrupt, so no process is forked; the disk map is then complete on its
+own), then `vm.snapshot({ liveMemory, commit, hold })`.
 The kernel parks every task; the disk is sealed (its last dirty chunks
 stored); `commit` walks the live memory in 64 KiB chunks, zeroes pages the
 kernel reported free, hashes each and stores only chunks the machine lacks,
-then writes the manifest with the sealed disk map. `hold` returns
+then writes the manifest with the sealed disk map (memory chunks are 16 KiB,
+disk chunks 64 KiB). `hold` returns
 "continue", so the guest resumes; nothing is copied in full.
 
 **Rewind** (to a checkpoint id, or to a time: the newest checkpoint at or
@@ -134,10 +136,21 @@ shares and open transfers; others older than 1 h are deleted.
 
 ## Decisions
 
-- **64 KiB chunks for memory and disk.** unkernel tracks used memory in
-  64 KiB chunks already; DO billing is per row, so smaller chunks multiply
-  rows written while improving dedupe only at the margin. Measured numbers
-  are in the README cost note.
+- **16 KiB memory chunks, 64 KiB disk chunks.** Rows written are billed,
+  bytes are stored; smaller chunks trade one for the other. Measured on
+  2026-12-02 (local workerd, 64 MiB guest, units changed per checkpoint):
+
+  | workload | 4 KiB | 16 KiB | 64 KiB | 256 KiB |
+  | --- | --- | --- | --- | --- |
+  | idle, 5 s | 106 (0.4 MB) | 81 (1.3 MB) | 51 (3.3 MB) | 26 (6.8 MB) |
+  | one small exec | ~750 (3.0 MB) | ~290 (4.6 MB) | ~115 (7.4 MB) | ~44 (11 MB) |
+  | 8 MB write + `find /` | ~3400 (13.6 MB) | ~960 (15.4 MB) | ~290 (19 MB) | ~90 (23.6 MB) |
+
+  16 KiB rewrites about 2.5x fewer bytes than 64 KiB for about 2.5x the
+  rows, while 4 KiB multiplies rows (and SHA-256 calls) again for little
+  more. Guest disk writes are mostly sequential (journal, extents), so
+  the disk keeps 64 KiB. `POST /checkpoints {"analyze": true}` reports
+  these counts for any machine.
 - **WebCrypto SHA-256, truncated to 128 bits.** Native in workerd and Node;
   a wasm BLAKE3 would have to be a static import and runs without SIMD.
 - **Whole-image fetch, not range reads.** The Alpine erofs is 4 MB and boot

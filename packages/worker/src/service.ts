@@ -108,9 +108,9 @@ export class Service {
 		return this.call(() => m.exec(this.trace, req));
 	}
 
-	async checkpoint(id: string, label: string | null = null): Promise<ManifestSummary> {
+	async checkpoint(id: string, label: string | null = null, analyze = false): Promise<ManifestSummary & { churn?: Record<string, number> }> {
 		const m = await this.owned(id);
-		return this.call(() => m.checkpoint(this.trace, "manual", label));
+		return this.call(() => m.checkpoint(this.trace, "manual", label, analyze));
 	}
 
 	async timeline(id: string): Promise<ManifestSummary[]> {

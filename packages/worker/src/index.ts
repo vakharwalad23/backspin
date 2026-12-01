@@ -120,7 +120,7 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 			return json(await svc.timeline(id));
 		case "POST checkpoints": {
 			const b = await body(req);
-			return json(await svc.checkpoint(id, str(b.label) ?? null), 201);
+			return json(await svc.checkpoint(id, str(b.label) ?? null, b.analyze === true), 201);
 		}
 		case "POST rewind":
 			return json(await svc.rewind(id, requireTarget(target(await body(req)))));

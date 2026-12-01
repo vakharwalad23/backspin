@@ -4,7 +4,8 @@ import { bundledBoot, coreDevices, createKernelOn, readKwsparse, type CreateKern
 
 export type Vm = KernelInstance;
 
-export const MEMORY_CHUNK = 65536;
+// Measured 2026-12-02: 16 KiB rewrites ~2.5x fewer bytes than 64 KiB per checkpoint for ~2.5x the rows (docs/architecture.md).
+export const MEMORY_CHUNK = 16384;
 export const DISK_CHUNK = 65536;
 export const DEFAULT_MEMORY_MIB = 64;
 

@@ -22,7 +22,7 @@ own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
 | `POST /v1/machines/:id/restart` | | MachineInfo (resumed from the latest checkpoint) |
 | `POST /v1/machines/:id/exec` | `{ cmd, stdin?, timeoutMs?, checkpoint? }` | `{ stdout, stderr, exitCode, signal, checkpoint, ms }` |
 | `GET /v1/machines/:id/checkpoints` | | `[Checkpoint]` oldest first |
-| `POST /v1/machines/:id/checkpoints` | `{ label? }` | Checkpoint |
+| `POST /v1/machines/:id/checkpoints` | `{ label?, analyze? }` | Checkpoint (+ `churn`: units changed per chunk size since the last analyzed one) |
 | `POST /v1/machines/:id/rewind` | `{ checkpoint }` or `{ at }` (ms or ISO) | `{ checkpoint, machine }` |
 | `POST /v1/machines/:id/branch` | `{ checkpoint? , at?, name? }` (default: now) | MachineInfo of the new machine |
 | `GET /v1/machines/:id/diff` | `from`, `to` ids or `fromAt`, `toAt` (default to: now) | `{ from, to, entries: [{ path, change }], chunksChanged }` |
@@ -82,7 +82,7 @@ Uint8Arrays as `{"$u8": base64}`. `fromWire` validates hashes and indices.
 
     chunks     (hash TEXT PK, data BLOB, created_ms)
     manifests  (id PK, parent, created_ms, uptime_ms, reason, label,
-                memory_bytes, memory_chunk, memory BLOB (16 B per chunk),
+                memory_bytes, memory_chunk (16384), memory BLOB (16 B per chunk),
                 disk_size, disk_chunk, disk_gen, disk BLOB (u32 index +
                 16 B hash per entry), host TEXT, bytes_new, bytes_total,
                 chunks_new, chunks_total, pinned)
