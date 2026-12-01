@@ -59,6 +59,12 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 
 	if (parts[0] === "s" && parts[1]) return shareRoute(req, env, trace, parts.slice(1));
 
+	if (parts[0] === "mcp") {
+		const project = await authenticate(req, env, log);
+		const { mcpHandler } = await import("./mcp.ts");
+		return mcpHandler(new Service(env, project, trace, log.child({ project })), req);
+	}
+
 	if (parts[0] !== "v1") return env.ASSETS.fetch(req);
 
 	if (parts[1] === "projects" && method === "POST" && parts.length === 2) {

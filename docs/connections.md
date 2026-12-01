@@ -1,6 +1,120 @@
 # Connections
 
-What passes between the pieces. Filled in per component as it lands.
+What passes between the pieces, and in what shape.
 
-| From | To | Transport | Data |
+## Client -> Worker
+
+HTTPS JSON. Every `/v1` and `/mcp` call carries
+`Authorization: Bearer bsk_<project>_<secret>` (`project` = `p` + 12 hex,
+`secret` = 48 hex). WebSockets (browsers cannot set headers) offer the key
+as a subprotocol: `Sec-WebSocket-Protocol: backspin, bsk_...`; the server
+answers `backspin`. Every response has `x-trace-id`; a client may send its
+own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
+
+| Route | Body / query | Returns |
+| --- | --- | --- |
+| `POST /v1/projects` (admin token) | `{ label? }` | `{ project, key }` |
+| `GET /v1/machines` | | `[{ id, name, createdMs, parentMachine, parentCheckpoint }]` |
+| `POST /v1/machines` | `{ name?, memoryMiB? (32-96) }` | MachineInfo |
+| `GET /v1/machines/:id` | | MachineInfo |
+| `DELETE /v1/machines/:id` | | `{ ok }` |
+| `POST /v1/machines/:id/wake` | | MachineInfo |
+| `POST /v1/machines/:id/restart` | | MachineInfo (resumed from the latest checkpoint) |
+| `POST /v1/machines/:id/exec` | `{ cmd, stdin?, timeoutMs?, checkpoint? }` | `{ stdout, stderr, exitCode, signal, checkpoint, ms }` |
+| `GET /v1/machines/:id/checkpoints` | | `[Checkpoint]` oldest first |
+| `POST /v1/machines/:id/checkpoints` | `{ label? }` | Checkpoint |
+| `POST /v1/machines/:id/rewind` | `{ checkpoint }` or `{ at }` (ms or ISO) | `{ checkpoint, machine }` |
+| `POST /v1/machines/:id/branch` | `{ checkpoint? , at?, name? }` (default: now) | MachineInfo of the new machine |
+| `GET /v1/machines/:id/diff` | `from`, `to` ids or `fromAt`, `toAt` (default to: now) | `{ from, to, entries: [{ path, change }], chunksChanged }` |
+| `POST /v1/machines/:id/shares` | `{ checkpoint?, at?, ttlMinutes? }` | `{ id, url, machine, checkpoint, createdMs, expiresMs }` |
+| `GET /v1/shares`, `DELETE /v1/shares/:id` | | share list / `{ ok }` |
+| `POST /v1/machines/:id/jobs` | `{ cmd }` | `{ id, startedMs, done, exitCode }` |
+| `GET /v1/machines/:id/jobs[/:job]` | | job list / job with `log` (last 64 KiB) |
+| `POST /v1/machines/:id/gc` | | MachineInfo |
+| `GET /v1/machines/:id/terminal` | WebSocket, `cols`, `rows` | terminal stream |
+| `GET /s/:share` | | share page (no auth: the id is the secret) |
+| `GET /s/:share/info` | | `{ checkpoint, createdMs, expiresMs, label, at }` |
+| `POST /s/:share/forks` | `{ ttlSeconds? }` (60-1800) | `{ fork, expiresMs }` |
+| `GET /s/:share/forks/:fork/terminal` | WebSocket | terminal stream |
+| `POST /mcp` | MCP Streamable HTTP (stateless) | tools below |
+
+Checkpoint: `{ id, parent, createdMs, uptimeMs, reason, label, bytesNew,
+bytesTotal, chunksNew, chunksTotal, pinned }`. `reason` is one of `boot`,
+`manual`, `exec`, `periodic`, `prompt`, `idle`, `job`, `branch`,
+`rewind`. MachineInfo: `{ id, name, kind, state, createdMs, expiresMs,
+head, checkpoints, storedChunks, storedBytes, jobs }`.
+
+Terminal stream: binary frames are terminal bytes both ways; a text frame
+`{"type":"resize","cols":N,"rows":N}` resizes; other text frames are input.
+
+MCP tools: `machine_create {name?}`, `machine_list`, `exec {machine, cmd,
+stdin?, timeoutMs?}` (always checkpoints first), `checkpoint {machine,
+label?}`, `timeline {machine}`, `rewind {machine, checkpoint? | at?}`,
+`branch {machine, checkpoint?, at?, name?}`, `diff {machine, from?,
+fromAt?, to?, toAt?}`. Results are the REST JSON as text content.
+
+## Worker -> Durable Objects
+
+RPC on stubs, every method takes the trace id first.
+
+- Project DO, named by project id: `createKey`, `verifyKey(secret)` (compares
+  SHA-256 hashes), `addMachine`, `removeMachine`, `hasMachine`,
+  `listMachines`, `addShare`, `listShares`, `removeShare`.
+- Machine DO, named `<project>/<machine>` (a key for one project cannot name
+  another's machine), `share/<share>/<fork>` for forks, `helper/<id>` for
+  diff helpers: `init(cfg, fromManifest?)`, `info`, `wake`, `exec`,
+  `checkpoint`, `timeline`, `resolve`, `rewind`, `restart`,
+  `exportCheckpoint(id, {pin, diskOnly})`, `startJob`, `job`, `runGc`,
+  `remoteRefs`, `diffDisks(a, b)`, `destroy`, `wipe`; `fetch` for the
+  terminal WebSocket (with `x-trace-id`).
+
+RPC keeps only an error's message, so Machine errors read `"[status]
+message"` and the Worker turns them back into HTTP statuses.
+
+A manifest crosses RPC and R2 as `WireManifest` (JSON):
+`{ id, parent, createdMs, uptimeMs, reason, label, memory: { bytes,
+chunkSize, hashes: [hex32] }, disk: { size, chunkSize, gen, entries:
+[[index, hex32]] }, host: string, bytesNew, bytesTotal, chunksNew,
+chunksTotal, pinned }`. `host` is the kernel snapshot without memory,
+Uint8Arrays as `{"$u8": base64}`. `fromWire` validates hashes and indices.
+
+## Durable Object <-> SQLite (Machine)
+
+    chunks     (hash TEXT PK, data BLOB, created_ms)
+    manifests  (id PK, parent, created_ms, uptime_ms, reason, label,
+                memory_bytes, memory_chunk, memory BLOB (16 B per chunk),
+                disk_size, disk_chunk, disk_gen, disk BLOB (u32 index +
+                16 B hash per entry), host TEXT, bytes_new, bytes_total,
+                chunks_new, chunks_total, pinned)
+    disk_head  (idx INTEGER PK, hash TEXT)
+    meta       (key PK, value): config, state, head, restore_target,
+               hydrate, jobs, gen, disk_gen, mono0
+
+The all-zero hash means "zeros": never stored. A disk index with no entry
+reads from the template.
+
+Project SQLite: `keys (id, hash, label, created_ms)`, `machines (id, name,
+created_ms, parent_machine, parent_checkpoint)`, `shares (id, machine,
+checkpoint, created_ms, expires_ms)`.
+
+## Durable Object <-> R2
+
+| Key | Writer | Reader | Content |
 | --- | --- | --- | --- |
+| `images/alpine-3.24.4-1126495fedd7c694.erofs` | `images/upload-alpine.sh` | every machine, once per isolate (SHA-256 checked) | erofs image |
+| `chunks/<hash>` | `exportCheckpoint` (only missing ones, HEAD first) | branches, forks, diff helpers | one chunk |
+| `shares/<id>.json` | share | `/s/` routes, cron GC | `{ id, machine, checkpoint, createdMs, expiresMs, project, manifest }` |
+| `transfers/<machine>.json` | branch/fork init | cron GC | the WireManifest being hydrated |
+| `transfers/<helper>.json` | diff | cron GC | `{ id, a, b, expiresMs }` |
+
+## Durable Object <-> guest (unkernel)
+
+- Disks: kwblk. `wda` = image (`ImageDisk`, read-only), `wdb` = data disk
+  (`ChunkedDisk`). Diff helpers: `wda` image, `wdb`/`wdc` read-only data
+  disks of the two moments.
+- Exec and terminals: the SDK's kwtty over vsock port 1022 (`vm.exec`,
+  `vm.spawn` with a pty).
+- Host command `bs-prompt` (SDK `commands`, `/run/kw/bin`): called from PS1.
+- Snapshot/restore through the patched SDK: `snapshot({ liveMemory, commit,
+  hold })` and `restore: { memoryBytes, fillMemory }`.
+- No network device.
