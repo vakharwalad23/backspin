@@ -1,0 +1,20 @@
+{
+  "name": "backspin",
+  "version": "0.1.0",
+  "description": "CLI for backspin: rewind, branch, diff and share running Linux machines on Cloudflare",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "backspin": "./dist/bin.js" },
+  "files": ["dist"],
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
