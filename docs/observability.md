@@ -63,6 +63,7 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `machine.http` | Machine | a request through the port proxy: port, method, status (no path) |
 | `diff.done`, `diff.script` | helper Machine | `diff.script` when the helper's shell failed or found nothing |
 | `disk.error` | Machine | a block request failed (machines in worker threads; the SDK reports it) |
+| `object.start` | Machine (Worker) | an object instance started: `object` (DO id prefix) and `isolate` (random per isolate); the same object in a new isolate seconds after `machine.create` is a platform reset |
 | `disk.failed` | Machine | the data disk failed an operation and the guest got EIO; the object resets and the next call resumes from the latest checkpoint |
 | `net.error` | Machine | a guest TCP connection could not open (port only, no host) |
 | `machine.exited` | Machine | the kernel ended (kernel panic, wasm trap) |

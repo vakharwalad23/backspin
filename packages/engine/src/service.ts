@@ -30,7 +30,7 @@ export function asApiError(e: unknown): ApiError {
 
 /** The object was reset under the call (an out-of-memory isolate, a deploy): a read can safely run once more. */
 export function isResetError(e: unknown): boolean {
-	return /exceeded its memory limit|reset because|was reset|Network connection lost/i.test(e instanceof Error ? e.message : String(e));
+	return /exceeded its memory limit|reset because|was reset|disk failed|Network connection lost/i.test(e instanceof Error ? e.message : String(e));
 }
 
 export interface Target {

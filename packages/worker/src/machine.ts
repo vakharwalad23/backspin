@@ -3,6 +3,7 @@ import { durableSql } from "@backspin/core/cloudflare/do-sql";
 import type { MachineHost } from "@backspin/engine/host";
 import { DEFAULT_MEMORY_MIB } from "@backspin/engine/kernel";
 import { MachineEngine } from "@backspin/engine/machine";
+import { createLogger } from "@backspin/core/log";
 import kernelModule from "unkernel/unkernel.wasm";
 import { coreDevices, createKernelOn } from "unkernel/core";
 import type { Env } from "./env.ts";
@@ -36,12 +37,17 @@ function durableObjectHost(ctx: DurableObjectState, env: Env): MachineHost {
 }
 
 /** One machine per Durable Object; the logic is the engine's MachineEngine. */
+// Workers allow random values only inside handlers, so the id is made on first use.
+let isolateId: string | null = null;
+
 export class Machine extends DurableObject<Env> {
 	private readonly m: MachineEngine;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
 		this.m = new MachineEngine(durableObjectHost(ctx, env));
+		// Shows when an object comes back in a new isolate (a platform reset) and whether objects share one.
+		createLogger({ trace: "object" }).log("object.start", { object: ctx.id.toString().slice(0, 16), isolate: (isolateId ??= crypto.randomUUID().slice(0, 8)) });
 	}
 
 	init(...a: Parameters<MachineEngine["init"]>) { return this.m.init(...a); }
