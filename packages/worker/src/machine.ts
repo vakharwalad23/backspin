@@ -14,7 +14,7 @@ import { DEFAULT_RETENTION } from "@backspin/core/retention";
 import type { Sql } from "@backspin/core/storage";
 import type { Env } from "./env.ts";
 import { IMAGE, ImageDisk, distroBytes } from "./image.ts";
-import { DEFAULT_MEMORY_MIB, DISK_CHUNK, MEMORY_CHUNK, asKernelRestore, dataDiskTemplate, startKernel, type Vm } from "./kernel.ts";
+import { DEFAULT_MEMORY_MIB, DISK_CHUNK, KERNEL_VERSION, MEMORY_CHUNK, asKernelRestore, dataDiskTemplate, startKernel, type Vm } from "./kernel.ts";
 import { socketsBackend } from "./net.ts";
 import { OpQueue } from "./queue.ts";
 import { r2PackStore } from "./r2-packs.ts";
@@ -271,7 +271,7 @@ export class Machine extends DurableObject<Env> {
 				log.log("machine.restore", { checkpoint: manifest.id, reason: manifest.reason });
 			} catch (e) {
 				// A snapshot from another kernel build cannot resume; the disk it pairs with still boots.
-				log.log("machine.restore_failed", { checkpoint: manifest.id, error: String(e) }, "warn");
+				log.log("machine.restore_failed", { checkpoint: manifest.id, kernel: manifest.kernel, current: KERNEL_VERSION, error: String(e) }, "warn");
 				this.disk = this.makeDisk(tpl, new Map(manifest.disk.entries), manifest.disk.gen);
 				this.store.setMeta("mono0", String(performance.now()));
 				this.vm = await startKernel({ ...common, net, disks: [this.disk] });
@@ -373,7 +373,7 @@ export class Machine extends DurableObject<Env> {
 							}
 							manifest = await captureCheckpoint(this.store, snap, { size: disk.size, chunkSize: disk.chunkSize, gen: disk.gen, map: disk.map }, {
 								reason, label, parent: this.head(), chunkSize: MEMORY_CHUNK, monoOriginMs: Number(this.store.getMeta("mono0") ?? "0"),
-								diskBytesSince: since.bytes, diskChunksSince: since.chunks, signal,
+								diskBytesSince: since.bytes, diskChunksSince: since.chunks, signal, kernel: KERNEL_VERSION,
 								// A user's label marks a moment worth keeping past retention.
 								pinned: reason === "manual" && !!label,
 							});
@@ -398,9 +398,10 @@ export class Machine extends DurableObject<Env> {
 		});
 	}
 
-	async timeline(_trace: string): Promise<ManifestSummary[]> {
+	/** `resumable`: taken by this Worker's kernel build, so a rewind brings processes back, not only the disk. */
+	async timeline(_trace: string): Promise<Array<ManifestSummary & { resumable: boolean }>> {
 		this.config();
-		return this.store.listManifests();
+		return this.store.listManifests().map((m) => ({ ...m, resumable: m.kernel === "" || m.kernel === KERNEL_VERSION }));
 	}
 
 	/** Resolves a checkpoint id, or the newest checkpoint at or before a time. */

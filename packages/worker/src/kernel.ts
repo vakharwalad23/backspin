@@ -1,5 +1,6 @@
 import { sparseTemplate, type DiskTemplate } from "@backspin/core/disk";
 import kernelModule from "unkernel/unkernel.wasm";
+import unkernelPackage from "unkernel/package.json";
 import type { RestorableSnapshot } from "@backspin/core/checkpoint";
 import { bundledBoot, coreDevices, createKernelOn, readKwsparse, type CreateKernelOptions, type KernelInstance, type KernelSnapshot } from "unkernel/core";
 
@@ -8,6 +9,8 @@ export type Vm = KernelInstance;
 // Measured 2026-12-02: 16 KiB rewrites ~2.5x fewer bytes than 64 KiB per checkpoint for ~2.5x the rows (docs/architecture.md).
 export const MEMORY_CHUNK = 16384;
 export const DISK_CHUNK = 65536;
+/** The kernel build this Worker ships; a checkpoint from another build cold-boots its disk instead of resuming. */
+export const KERNEL_VERSION: string = unkernelPackage.version;
 // Several objects can share one 128 MB isolate; 48 MiB (36 usable) still runs apk and python3.
 export const DEFAULT_MEMORY_MIB = 48;
 

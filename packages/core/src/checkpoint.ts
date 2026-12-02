@@ -37,6 +37,8 @@ export interface CaptureOptions {
 	/** unkernel's commit signal: once it aborts the guest runs on, so the memory is no longer the snapshot's. */
 	signal?: AbortSignal;
 	pinned?: boolean;
+	/** The kernel build taking it (recorded so a later upgrade can tell what still resumes). */
+	kernel: string;
 }
 
 function hasFreePage(free: Uint8Array, firstPage: number, pages: number): boolean {
@@ -94,6 +96,7 @@ export async function captureCheckpoint(store: MachineStore, snap: LiveSnapshot,
 		memory: { bytes: memory.byteLength, chunkSize: opts.chunkSize, hashes: mem.hashes },
 		disk: { size: disk.size, chunkSize: disk.chunkSize, gen: disk.gen, entries: new Map(disk.map) },
 		host: encodeHost(host),
+		kernel: opts.kernel,
 		bytesNew: mem.newBytes + (opts.diskBytesSince ?? 0),
 		chunksNew: mem.newChunks + (opts.diskChunksSince ?? 0),
 		bytesTotal: mem.usedChunks * opts.chunkSize + diskUsed * disk.chunkSize,

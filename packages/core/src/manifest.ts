@@ -39,6 +39,8 @@ export interface Manifest {
 	disk: DiskMap;
 	/** Everything in the kernel snapshot except memory, as JSON (encodeHost). */
 	host: string;
+	/** The kernel build that took it (unkernel's version); "" for checkpoints from before this was recorded. */
+	kernel: string;
 	bytesNew: number;
 	bytesTotal: number;
 	chunksNew: number;

@@ -10,7 +10,7 @@ const summary = fc.record({
 	ageMs: fc.integer({ min: 0, max: 60 * 86_400_000 }),
 	pinned: fc.boolean(),
 }).map(({ id, ageMs, pinned }): ManifestSummary => ({
-	id, parent: null, createdMs: NOW - ageMs, uptimeMs: 0, reason: "periodic", label: null,
+	id, parent: null, createdMs: NOW - ageMs, uptimeMs: 0, reason: "periodic", label: null, kernel: "",
 	bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned,
 }));
 const policy = fc.record({ keepLast: fc.integer({ min: 0, max: 20 }), hourlyHours: fc.integer({ min: 0, max: 48 }), dailyDays: fc.integer({ min: 0, max: 40 }) });
@@ -38,7 +38,7 @@ describe("selectRetained", () => {
 
 	it("keeps one per hour for the last day under a zero keepLast", () => {
 		const all = Array.from({ length: 240 }, (_, i): ManifestSummary => ({
-			id: `m${i}`, parent: null, createdMs: NOW - i * 6 * 60_000, uptimeMs: 0, reason: "periodic", label: null,
+			id: `m${i}`, parent: null, createdMs: NOW - i * 6 * 60_000, uptimeMs: 0, reason: "periodic", label: null, kernel: "",
 			bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned: false,
 		}));
 		const keep = selectRetained(all, NOW, { keepLast: 0, hourlyHours: 24, dailyDays: 0 });

@@ -29,7 +29,7 @@ describe("gc", () => {
 				id: `m${String(i).padStart(3, "0")}`, parent: null, createdMs: NOW - m.ageMs, uptimeMs: 0, reason: "periodic", label: null,
 				memory: { bytes: m.mem.length * 65536, chunkSize: 65536, hashes: m.mem.map((x) => (x === 0 ? ZERO_HASH : h(x))) },
 				disk: { size: 1 << 30, chunkSize: 65536, gen: 1, entries: new Map(m.disk.map(([k, v]) => [k, v === 0 ? ZERO_HASH : h(v)])) },
-				host: "{}", bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned: m.pinned,
+				host: "{}", kernel: "", bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned: m.pinned,
 			}));
 			const head = new Map(w.head.map(([k, v]) => [k, v === 0 ? ZERO_HASH : h(v)]));
 			const every = new Set<string>([...w.strays.map(h), ...head.values()]);
@@ -90,7 +90,7 @@ describe("pins", () => {
 			id, parent: null, createdMs: NOW - ageMs, uptimeMs: 0, reason: "periodic", label: null,
 			memory: { bytes: 65536, chunkSize: 65536, hashes: [h(Number.parseInt(id.slice(1), 10) + 1)] },
 			disk: { size: 1 << 30, chunkSize: 65536, gen: 1, entries: new Map() },
-			host: "{}", bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned: false,
+			host: "{}", kernel: "", bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned: false,
 		});
 		for (const [id, age] of [["m1", 50 * 86_400_000], ["m2", 1000]] as const) {
 			store.putManifest(m(id, age));

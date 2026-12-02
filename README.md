@@ -117,6 +117,22 @@ and one per day for a month; label a checkpoint to keep it).
 - Not for untrusted guests yet: a guest shares an isolate with the Worker's
   bindings, so an escape from the kernel would reach them.
 
+## Upgrading unkernel
+
+A checkpoint resumes only on the kernel build that took it; each records
+it (`kernel` in the timeline, with `resumable` for this Worker's build).
+To upgrade:
+
+1. Bump `unkernel` and regenerate the SDK patch (`pnpm patch`), then check
+   the patch still applies and `pnpm test` passes.
+2. Before deploying, let machines sleep (an idle checkpoint is taken) or
+   checkpoint them, so their newest checkpoint holds everything on disk.
+3. Deploy. A machine whose newest checkpoint is from the old build
+   cold-boots that checkpoint's disk once (files and installed packages
+   stay, running processes do not) and takes a fresh `boot` checkpoint;
+   from then on it resumes normally. Older checkpoints stay usable for
+   rewind, branch and diff, as disk-only moments.
+
 ## Measured (backspin-dev, 2026-12-02)
 
 Client-side wall times from `packages/worker/scripts/e2e.ts`, run from

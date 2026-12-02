@@ -117,7 +117,7 @@ export class Service {
 		return this.call(() => m.checkpoint(this.trace, "manual", label, analyze));
 	}
 
-	async timeline(id: string): Promise<ManifestSummary[]> {
+	async timeline(id: string): Promise<Array<ManifestSummary & { resumable: boolean }>> {
 		const m = await this.owned(id);
 		return this.call(() => m.timeline(this.trace));
 	}

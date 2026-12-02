@@ -10,7 +10,7 @@ function manifest(id: string, createdMs: number, extra: Partial<Manifest> = {}):
 		id, parent: null, createdMs, uptimeMs: 1, reason: "manual", label: null,
 		memory: { bytes: 4 * 65536, chunkSize: 65536, hashes: [h(1), ZERO_HASH, h(2), h(1)] },
 		disk: { size: 1 << 30, chunkSize: 65536, gen: 3, entries: new Map([[7, h(3)], [1000, ZERO_HASH]]) },
-		host: "{}", bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned: false, ...extra,
+		host: "{}", kernel: "", bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned: false, ...extra,
 	};
 }
 
@@ -30,6 +30,15 @@ describe("MachineStore", () => {
 		expect(s.getChunk(h(9))).toBeNull();
 		expect(s.hasChunks([h(1), h(9)])).toEqual(new Set([h(1)]));
 		expect(s.stats.chunksWritten).toBe(1);
+	}));
+
+	it("records the kernel build of each checkpoint, also in databases made before the column existed", () => withSql((sql) => {
+		sql.exec("CREATE TABLE manifests (id TEXT PRIMARY KEY, parent TEXT, created_ms INTEGER NOT NULL, uptime_ms INTEGER NOT NULL, reason TEXT NOT NULL, label TEXT, memory_bytes INTEGER NOT NULL, memory_chunk INTEGER NOT NULL, memory BLOB NOT NULL, disk_size INTEGER NOT NULL, disk_chunk INTEGER NOT NULL, disk_gen INTEGER NOT NULL, disk BLOB NOT NULL, host TEXT NOT NULL, bytes_new INTEGER NOT NULL, bytes_total INTEGER NOT NULL, chunks_new INTEGER NOT NULL, chunks_total INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)");
+		sql.exec("INSERT INTO manifests VALUES ('old', NULL, 1, 0, 'boot', NULL, 0, 16384, x'', 0, 65536, 0, x'', '{}', 0, 0, 0, 0, 0)");
+		const s = new MachineStore(sql);
+		s.putManifest(manifest("new", 2, { kernel: "0.3.0-x" }));
+		expect(s.listManifests().map((m) => [m.id, m.kernel])).toEqual([["old", ""], ["new", "0.3.0-x"]]);
+		expect(s.getManifest("new")?.kernel).toBe("0.3.0-x");
 	}));
 
 	it("round-trips manifests and finds the newest at or before a time", () => withSql((sql) => {

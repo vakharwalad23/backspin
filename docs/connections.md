@@ -39,8 +39,9 @@ own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
 | `GET /s/:share/forks/:fork/terminal` | WebSocket | terminal stream |
 | `POST /mcp` | MCP Streamable HTTP (stateless) | tools below |
 
-Checkpoint: `{ id, parent, createdMs, uptimeMs, reason, label, bytesNew,
-bytesTotal, chunksNew, chunksTotal, pinned }`. `reason` is one of `boot`,
+Checkpoint: `{ id, parent, createdMs, uptimeMs, reason, label, kernel,
+bytesNew, bytesTotal, chunksNew, chunksTotal, pinned }`, plus `resumable`
+in timelines (taken by this Worker's kernel build). `reason` is one of `boot`,
 `manual`, `exec`, `periodic`, `prompt`, `idle`, `job`; manual checkpoints
 with a label are pinned (kept past retention). MachineInfo: `{ id, name, kind, state, createdMs, expiresMs,
 head, checkpoints, storedChunks, storedBytes, written: { rows, bytes, chunks },
@@ -92,7 +93,8 @@ Uint8Arrays as `{"$u8": base64}`. `fromWire` validates hashes and indices.
                 memory_bytes, memory_chunk (16384), memory BLOB (16 B per chunk),
                 disk_size, disk_chunk, disk_gen, disk BLOB (u32 index +
                 16 B hash per entry), host TEXT, bytes_new, bytes_total,
-                chunks_new, chunks_total, pinned)
+                chunks_new, chunks_total, pinned, kernel (unkernel version;
+                added to older databases on open))
     disk_head  (idx INTEGER PK, hash TEXT)
     meta       (key PK, value): config, state, head, restore_target,
                hydrate, jobs, gen, disk_gen, mono0

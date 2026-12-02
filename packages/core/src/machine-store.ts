@@ -16,7 +16,8 @@ const SCHEMA = [
 		reason TEXT NOT NULL, label TEXT, memory_bytes INTEGER NOT NULL, memory_chunk INTEGER NOT NULL,
 		memory BLOB NOT NULL, disk_size INTEGER NOT NULL, disk_chunk INTEGER NOT NULL, disk_gen INTEGER NOT NULL,
 		disk BLOB NOT NULL, host TEXT NOT NULL, bytes_new INTEGER NOT NULL, bytes_total INTEGER NOT NULL,
-		chunks_new INTEGER NOT NULL, chunks_total INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0)`,
+		chunks_new INTEGER NOT NULL, chunks_total INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+		kernel TEXT NOT NULL DEFAULT '')`,
 	`CREATE INDEX IF NOT EXISTS manifests_created ON manifests (created_ms)`,
 	`CREATE TABLE IF NOT EXISTS disk_head (idx INTEGER PRIMARY KEY, hash TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -31,7 +32,7 @@ export interface StoreStats {
 }
 
 // A checkpoint is pinned by a user's label (the column) or by any share or branch that still needs it (pins).
-const SUMMARY_COLS = "id, parent, created_ms, uptime_ms, reason, label, bytes_new, bytes_total, chunks_new, chunks_total, "
+const SUMMARY_COLS = "id, parent, created_ms, uptime_ms, reason, label, bytes_new, bytes_total, chunks_new, chunks_total, kernel, "
 	+ "(pinned OR EXISTS (SELECT 1 FROM pins WHERE pins.checkpoint = manifests.id)) AS pinned";
 
 type Row = Record<string, SqlValue>;
@@ -59,6 +60,7 @@ function summaryOf(r: Row): ManifestSummary {
 		uptimeMs: num(r.uptime_ms),
 		reason,
 		label: r.label === null ? null : str(r.label),
+		kernel: str(r.kernel),
 		bytesNew: num(r.bytes_new),
 		bytesTotal: num(r.bytes_total),
 		chunksNew: num(r.chunks_new),
@@ -76,6 +78,9 @@ export class MachineStore {
 
 	constructor(readonly sql: Sql) {
 		for (const q of SCHEMA) sql.exec(q);
+		// Databases created before checkpoints recorded their kernel build.
+		if (!sql.exec("SELECT 1 AS x FROM pragma_table_info('manifests') WHERE name = 'kernel'").length)
+			sql.exec("ALTER TABLE manifests ADD COLUMN kernel TEXT NOT NULL DEFAULT ''");
 	}
 
 	/** Whether `sql` already holds a machine; reading the catalog creates nothing. */
@@ -181,11 +186,11 @@ export class MachineStore {
 		const disk = encodeDiskEntries(m.disk.entries);
 		this.sql.exec(
 			`INSERT INTO manifests (id, parent, created_ms, uptime_ms, reason, label, memory_bytes, memory_chunk, memory,
-				disk_size, disk_chunk, disk_gen, disk, host, bytes_new, bytes_total, chunks_new, chunks_total, pinned)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				disk_size, disk_chunk, disk_gen, disk, host, bytes_new, bytes_total, chunks_new, chunks_total, pinned, kernel)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			m.id, m.parent, m.createdMs, m.uptimeMs, m.reason, m.label, m.memory.bytes, m.memory.chunkSize, memory,
 			m.disk.size, m.disk.chunkSize, m.disk.gen, disk, m.host, m.bytesNew, m.bytesTotal, m.chunksNew, m.chunksTotal,
-			m.pinned ? 1 : 0,
+			m.pinned ? 1 : 0, m.kernel,
 		);
 		this.stats.rowsWritten++;
 		this.stats.bytesWritten += memory.byteLength + disk.byteLength + m.host.length;
