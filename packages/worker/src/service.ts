@@ -2,7 +2,7 @@ import type { Logger } from "@backspin/core/log";
 import type { ManifestSummary, WireManifest } from "@backspin/core/manifest";
 import type { Env } from "./env.ts";
 import { DEFAULT_MACHINE, HELPER_TTL_MS, type DiffEntry, type ExecRequest, type ExecResponse, type JobInfo, type MachineConfig, type MachineInfo } from "./machine.ts";
-import { randomId, type MachineEntry, type ShareEntry } from "./project.ts";
+import { randomId, type KeyEntry, type KeyGrant, type MachineEntry, type ShareEntry } from "./project.ts";
 import { ShareRecordSchema, type ShareRecord } from "./records.ts";
 
 const FORK_TTL_MS = 30 * 60_000;
@@ -45,7 +45,18 @@ export class Service {
 		readonly project: string,
 		readonly trace: string,
 		readonly log: Logger,
+		/** What the calling key may touch; the Worker's own calls (cron, admin) have the whole project. */
+		readonly grant: KeyGrant = { id: "internal", machines: null },
 	) {}
+
+	private allows(machine: string): boolean {
+		return !this.grant.machines || this.grant.machines.includes(machine);
+	}
+
+	/** Creating machines and managing keys need a key for the whole project. */
+	private requireFullKey(): void {
+		if (this.grant.machines) throw new ApiError(403, "this key is limited to some machines");
+	}
 
 	private projectStub() {
 		return this.env.PROJECT.get(this.env.PROJECT.idFromName(this.project));
@@ -56,7 +67,7 @@ export class Service {
 	}
 
 	private async owned(id: string) {
-		if (!/^m[0-9a-f]{12}$/.test(id) || !(await this.projectStub().hasMachine(id))) throw new ApiError(404, "no such machine");
+		if (!/^m[0-9a-f]{12}$/.test(id) || !this.allows(id) || !(await this.projectStub().hasMachine(id))) throw new ApiError(404, "no such machine");
 		return this.machine(id);
 	}
 
@@ -85,6 +96,7 @@ export class Service {
 	}
 
 	async createMachine(opts: { id?: string; name?: string; memoryMiB?: number; from?: { machine: string; manifest: WireManifest } } = {}): Promise<MachineInfo> {
+		this.requireFullKey();
 		const id = opts.id ?? newMachineId();
 		const memoryMiB = opts.memoryMiB ?? DEFAULT_MACHINE.memoryMiB;
 		// The kernel needs 46 MiB for its initrd at boot.
@@ -100,7 +112,7 @@ export class Service {
 	}
 
 	async listMachines(): Promise<MachineEntry[]> {
-		return this.projectStub().listMachines();
+		return (await this.projectStub().listMachines()).filter((m) => this.allows(m.id));
 	}
 
 	async info(id: string): Promise<MachineInfo> {
@@ -219,12 +231,39 @@ export class Service {
 	}
 
 	async listShares(): Promise<ShareEntry[]> {
-		return this.projectStub().listShares();
+		return (await this.projectStub().listShares()).filter((s) => this.allows(s.machine));
+	}
+
+	async listKeys(): Promise<KeyEntry[]> {
+		this.requireFullKey();
+		return this.projectStub().listKeys();
+	}
+
+	/** `machines` limits the key to those machines of this project (they must exist). */
+	async createKey(label: string | null, machines: string[] | null): Promise<{ id: string; key: string }> {
+		this.requireFullKey();
+		if (machines) {
+			if (!machines.length || machines.length > 100) throw new ApiError(400, "machines: 1-100 machine ids");
+			for (const m of machines) if (!/^m[0-9a-f]{12}$/.test(m) || !(await this.projectStub().hasMachine(m))) throw new ApiError(400, `no such machine ${m}`);
+		}
+		return this.projectStub().createKey(this.trace, this.project, label, machines);
+	}
+
+	async rotateKey(id: string): Promise<{ id: string; key: string }> {
+		this.requireFullKey();
+		const r = await this.projectStub().rotateKey(this.trace, this.project, id);
+		if (!r) throw new ApiError(404, "no such key");
+		return r;
+	}
+
+	async revokeKey(id: string): Promise<void> {
+		this.requireFullKey();
+		if (!(await this.projectStub().revokeKey(this.trace, this.project, id))) throw new ApiError(404, "no such key");
 	}
 
 	async revokeShare(shareId: string): Promise<void> {
 		const entry = /^[0-9a-f]{32}$/.test(shareId) ? await this.projectStub().getShare(shareId) : null;
-		if (!entry) throw new ApiError(404, "no such share");
+		if (!entry || !this.allows(entry.machine)) throw new ApiError(404, "no such share");
 		await this.env.BLOBS.delete(`shares/${shareId}.json`);
 		await this.projectStub().removeShare(shareId);
 		await this.machine(entry.machine).unpin(this.trace, `share:${shareId}`).catch(() => {});

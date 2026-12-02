@@ -1,6 +1,6 @@
 import { createLogger, newTraceId, type Logger } from "@backspin/core/log";
 import type { Env } from "./env.ts";
-import { randomId, sha256Hex } from "./project.ts";
+import { randomId, sha256Hex, type KeyGrant } from "./project.ts";
 import { ApiError, Service, asApiError, forkStub, openShareFork, readShare, type Target } from "./service.ts";
 import { sweepObjects } from "./admin.ts";
 import { sweepShared } from "./shared-gc.ts";
@@ -22,13 +22,16 @@ function bearer(req: Request): string | null {
 	return protos.find((p) => p.startsWith("bsk_")) ?? null;
 }
 
-async function authenticate(req: Request, env: Env, log: Logger): Promise<string> {
+async function authenticate(req: Request, env: Env, log: Logger): Promise<{ project: string; grant: KeyGrant }> {
 	const m = KEY.exec(bearer(req) ?? "");
 	if (m?.[1] && m[2]) {
-		const ok = await env.PROJECT.get(env.PROJECT.idFromName(m[1])).verifyKey(m[2]);
-		if (ok) return m[1];
+		const grant = await env.PROJECT.get(env.PROJECT.idFromName(m[1])).verifyKey(m[2]);
+		if (grant) {
+			if (!(await env.API_LIMIT.limit({ key: `${m[1]}/${grant.id}` })).success) throw new ApiError(429, "rate limited: 600 requests a minute per key");
+			return { project: m[1], grant };
+		}
 	}
-	log.log("auth.failed", { path: new URL(req.url).pathname }, "warn");
+	log.log("auth.failed", { path: redact(new URL(req.url).pathname) }, "warn");
 	throw new ApiError(401, "missing or invalid API key");
 }
 
@@ -61,9 +64,9 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 	if (parts[0] === "s" && parts[1]) return shareRoute(req, env, trace, parts.slice(1));
 
 	if (parts[0] === "mcp") {
-		const project = await authenticate(req, env, log);
+		const { project, grant } = await authenticate(req, env, log);
 		const { mcpHandler } = await import("./mcp.ts");
-		return mcpHandler(new Service(env, project, trace, log.child({ project })), req);
+		return mcpHandler(new Service(env, project, trace, log.child({ project }), grant), req);
 	}
 
 	if (parts[0] !== "v1") return env.ASSETS.fetch(req);
@@ -80,14 +83,31 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 		await requireAdmin(req, env);
 		const project = `p${randomId(6)}`;
 		const b = await body(req);
-		const key = await env.PROJECT.get(env.PROJECT.idFromName(project)).createKey(trace, project, str(b.label) ?? null);
+		const { key } = await env.PROJECT.get(env.PROJECT.idFromName(project)).createKey(trace, project, str(b.label) ?? null, null);
 		log.log("project.create", { project });
 		return json({ project, key }, 201);
 	}
 
-	const project = await authenticate(req, env, log);
-	const svc = new Service(env, project, trace, log.child({ project }));
+	const { project, grant } = await authenticate(req, env, log);
+	const svc = new Service(env, project, trace, log.child({ project }), grant);
 	const [, res, id, sub, subId] = parts;
+
+	if (res === "keys") {
+		if (!id && method === "GET") return json(await svc.listKeys());
+		if (!id && method === "POST") {
+			const b = await body(req);
+			const machines = b.machines === undefined || b.machines === null ? null
+				: Array.isArray(b.machines) && b.machines.every((m) => typeof m === "string") ? (b.machines as string[]) : undefined;
+			if (machines === undefined) throw new ApiError(400, "machines must be a list of machine ids");
+			return json(await svc.createKey(str(b.label) ?? null, machines), 201);
+		}
+		if (id && sub === "rotate" && method === "POST") return json(await svc.rotateKey(id));
+		if (id && !sub && method === "DELETE") {
+			await svc.revokeKey(id);
+			return json({ ok: true });
+		}
+		throw new ApiError(404, "not found");
+	}
 
 	if (res === "shares" && !id && method === "GET") return json(await svc.listShares());
 	if (res === "shares" && id && !sub && method === "DELETE") {
@@ -186,6 +206,10 @@ function requireTarget(t: Target): Target {
 async function shareRoute(req: Request, env: Env, trace: string, parts: string[]): Promise<Response> {
 	const [shareId, sub, fork, leaf] = parts;
 	if (!shareId) throw new ApiError(404, "not found");
+	if (sub === "forks") {
+		const ip = req.headers.get("cf-connecting-ip") ?? "local";
+		if (!(await env.SHARE_LIMIT.limit({ key: ip })).success) throw new ApiError(429, "rate limited: too many forks from this address");
+	}
 	if (!sub && req.method === "GET") {
 		await readShare(env, shareId);
 		return env.ASSETS.fetch(new Request(new URL("/share.html", req.url)));

@@ -13,6 +13,17 @@ export interface MachineEntry {
 	parentCheckpoint: string | null;
 }
 
+/** A key's access: every machine of the project, or only these. */
+export interface KeyGrant {
+	id: string;
+	machines: string[] | null;
+}
+
+export interface KeyEntry extends KeyGrant {
+	label: string | null;
+	createdMs: number;
+}
+
 export interface ShareEntry {
 	id: string;
 	machine: string;
@@ -22,13 +33,19 @@ export interface ShareEntry {
 }
 
 const SCHEMA = [
-	`CREATE TABLE IF NOT EXISTS keys (id TEXT PRIMARY KEY, hash TEXT NOT NULL, label TEXT, created_ms INTEGER NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS keys (id TEXT PRIMARY KEY, hash TEXT NOT NULL, label TEXT, created_ms INTEGER NOT NULL, machines TEXT)`,
 	`CREATE TABLE IF NOT EXISTS machines (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_ms INTEGER NOT NULL, parent_machine TEXT, parent_checkpoint TEXT)`,
 	`CREATE TABLE IF NOT EXISTS shares (id TEXT PRIMARY KEY, machine TEXT NOT NULL, checkpoint TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER)`,
 ];
 
 export async function sha256Hex(s: string): Promise<string> {
 	return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
+}
+
+function parseMachines(v: unknown): string[] | null {
+	if (typeof v !== "string") return null;
+	const parsed: unknown = JSON.parse(v);
+	return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : null;
 }
 
 export function randomId(bytes: number): string {
@@ -50,23 +67,49 @@ export class Project extends DurableObject<Env> {
 		if (this.ready) return true;
 		if (!create && !this.sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'keys'").length) return false;
 		for (const q of SCHEMA) this.sql.exec(q);
+		// Projects created before keys could be limited to machines.
+		if (!this.sql.exec("SELECT 1 AS x FROM pragma_table_info('keys') WHERE name = 'machines'").length) this.sql.exec("ALTER TABLE keys ADD COLUMN machines TEXT");
 		return (this.ready = true);
 	}
 
-	/** Returns the full key once; only its hash is stored. */
-	async createKey(trace: string, project: string, label: string | null): Promise<string> {
+	/** Returns the full key once; only its hash is stored. `machines` limits it to those machines. */
+	async createKey(trace: string, project: string, label: string | null, machines: string[] | null): Promise<{ id: string; key: string }> {
 		this.tables(true);
 		const id = randomId(4);
 		const secret = randomId(24);
-		this.sql.exec("INSERT INTO keys (id, hash, label, created_ms) VALUES (?, ?, ?, ?)", id, await sha256Hex(secret), label, Date.now());
-		createLogger({ trace, project }).log("key.create", { key: id });
-		return `bsk_${project}_${secret}`;
+		this.sql.exec("INSERT INTO keys (id, hash, label, created_ms, machines) VALUES (?, ?, ?, ?, ?)",
+			id, await sha256Hex(secret), label, Date.now(), machines ? JSON.stringify(machines) : null);
+		createLogger({ trace, project }).log("key.create", { key: id, scoped: !!machines });
+		return { id, key: `bsk_${project}_${secret}` };
 	}
 
-	async verifyKey(secret: string): Promise<boolean> {
-		if (!this.tables(false)) return false;
-		const hash = await sha256Hex(secret);
-		return this.sql.exec("SELECT 1 AS x FROM keys WHERE hash = ?", hash).length > 0;
+	async verifyKey(secret: string): Promise<KeyGrant | null> {
+		if (!this.tables(false)) return null;
+		const r = this.sql.exec("SELECT id, machines FROM keys WHERE hash = ?", await sha256Hex(secret))[0];
+		return r ? { id: String(r.id), machines: parseMachines(r.machines) } : null;
+	}
+
+	listKeys(): KeyEntry[] {
+		if (!this.tables(false)) return [];
+		return this.sql.exec("SELECT id, label, created_ms, machines FROM keys ORDER BY created_ms").map((r) => ({
+			id: String(r.id), label: r.label === null ? null : String(r.label), createdMs: Number(r.created_ms), machines: parseMachines(r.machines),
+		}));
+	}
+
+	/** A new secret for the same key id, label and scope; the old secret stops working at once. */
+	async rotateKey(trace: string, project: string, id: string): Promise<{ id: string; key: string } | null> {
+		if (!this.tables(false) || !this.sql.exec("SELECT 1 AS x FROM keys WHERE id = ?", id).length) return null;
+		const secret = randomId(24);
+		this.sql.exec("UPDATE keys SET hash = ? WHERE id = ?", await sha256Hex(secret), id);
+		createLogger({ trace, project }).log("key.rotate", { key: id });
+		return { id, key: `bsk_${project}_${secret}` };
+	}
+
+	revokeKey(trace: string, project: string, id: string): boolean {
+		if (!this.tables(false) || !this.sql.exec("SELECT 1 AS x FROM keys WHERE id = ?", id).length) return false;
+		this.sql.exec("DELETE FROM keys WHERE id = ?", id);
+		createLogger({ trace, project }).log("key.revoke", { key: id });
+		return true;
 	}
 
 	addMachine(e: MachineEntry): void {

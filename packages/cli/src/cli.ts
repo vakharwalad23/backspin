@@ -21,6 +21,7 @@ Usage: backspin <command> [args] [options]
   share <machine> [cp] [--ttl M] share link to a moment (TTL in minutes)
   job <machine> <cmd...>         start a detached job; job <machine> --id J shows it
   restart <machine>              resume from the latest checkpoint
+  keys [create|rotate|revoke]    list keys; create [--label L] [--machines m1,m2]; rotate <id>; revoke <id>
   rm <machine>                   delete a machine and its history
 
 Config: BACKSPIN_URL and BACKSPIN_KEY, else ~/.config/backspin/config.json.
@@ -114,6 +115,7 @@ export async function main(argv: string[]): Promise<void> {
 		options: {
 			name: { type: "string" }, label: { type: "string", short: "l" }, at: { type: "string" }, ttl: { type: "string" },
 			checkpoint: { type: "boolean" }, stdin: { type: "string" }, id: { type: "string" }, json: { type: "boolean" },
+			machines: { type: "string" },
 			help: { type: "boolean", short: "h" },
 		},
 	});
@@ -185,6 +187,12 @@ export async function main(argv: string[]): Promise<void> {
 			return print(await api(cfg, "POST", `${base()}/restart`));
 		case "rm":
 			return print(await api(cfg, "DELETE", base()));
+		case "keys":
+			if (!m) return print(await api(cfg, "GET", "/v1/keys"));
+			if (m === "create") return print(await api(cfg, "POST", "/v1/keys", { label: o.label, machines: o.machines ? o.machines.split(",") : undefined }));
+			if (m === "rotate" && rest[0]) return print(await api(cfg, "POST", `/v1/keys/${rest[0]}/rotate`));
+			if (m === "revoke" && rest[0]) return print(await api(cfg, "DELETE", `/v1/keys/${rest[0]}`));
+			throw new Error("usage: backspin keys [create [--label L] [--machines m1,m2] | rotate <id> | revoke <id>]");
 		default:
 			throw new Error(`unknown command ${cmd}; backspin --help lists them`);
 	}

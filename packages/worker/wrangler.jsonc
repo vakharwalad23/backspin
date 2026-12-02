@@ -17,6 +17,10 @@
     { "tag": "v2", "new_sqlite_classes": ["Project"] }
   ],
   "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "backspin-dev" }],
+  "ratelimits": [
+    { "name": "API_LIMIT", "namespace_id": "4201", "simple": { "limit": 600, "period": 60 } },
+    { "name": "SHARE_LIMIT", "namespace_id": "4202", "simple": { "limit": 20, "period": 60 } }
+  ],
   "assets": {
     "directory": "../web/dist",
     "binding": "ASSETS",

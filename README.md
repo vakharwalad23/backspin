@@ -61,6 +61,11 @@ curl -s -X POST -H "$K" -H "$J" -d '{"cmd":"make -j1 all"}' $B/v1/machines/$M/jo
 The terminal is a WebSocket at `/v1/machines/:id/terminal` (key as the
 second subprotocol: `["backspin", key]`).
 
+Keys: `POST /v1/keys {"label":"ci","machines":["m..."]}` issues a key that
+reaches only those machines (it cannot create machines or manage keys);
+`POST /v1/keys/:id/rotate` replaces a key's secret and `DELETE
+/v1/keys/:id` revokes it. Each key may make 600 requests a minute.
+
 ## CLI
 
 `packages/cli` (Node 24, no dependencies; `pnpm --filter backspin build`,
@@ -77,6 +82,7 @@ backspin rewind m123 c0abc... | backspin rewind m123 --at 2026-12-01T10:00:00Z
 backspin branch m123 --name experiment
 backspin diff m123 c0abc...             # + added, - removed, ~ changed
 backspin share m123 --ttl 60
+backspin keys create --label ci --machines m123   # a key for one machine
 ```
 
 ## MCP

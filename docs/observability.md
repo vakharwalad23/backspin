@@ -33,7 +33,7 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 
 | Event | Where | Notes |
 | --- | --- | --- |
-| `project.create`, `key.create` | Worker, Project DO | |
+| `project.create`, `key.create`, `key.rotate`, `key.revoke` | Worker, Project DO | key id only, never the secret |
 | `auth.failed` | Worker | path only |
 | `request.error` | Worker | method, path, status, error, ms |
 | `request.retry_after_reset` | Worker | a read (info, wake, timeline, job) hit a reset object and was retried once on a fresh stub |
@@ -85,4 +85,5 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | a deleted machine or expired fork logs `machine.resume` again | its deletion was not durable before the object reset | every abort now waits for `storage.sync()`; list the namespace's object ids with the Cloudflare API and `POST /v1/admin/sweep-objects` them |
 | `pack ... is missing from the shared tier` / `chunk ... is missing from pack` | a branch read a chunk after its pack was swept | should not happen while its `transfers/` record exists; check `gc.shared` timing |
 | `distro image ... is missing from R2` | image not uploaded | `images/upload-alpine.sh --remote` |
+| 429 `rate limited` | a key over 600 requests a minute, or one address over 20 share forks a minute | back off; raise the limits in `wrangler.jsonc` (`ratelimits`) |
 | exec hangs then times out | guest waiting on input or deadlocked | `GET /jobs`, or rewind |

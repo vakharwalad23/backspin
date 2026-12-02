@@ -15,6 +15,7 @@ Versions as pinned in the lockfile on 2026-12-01.
 | Alpine erofs | 3.24.4 (`alpine-3.24.4-1126495fedd7c694`) | the guest root image of that unkernel release, 4 MB, pinned by SHA-256 | boot; restores need the same image identity |
 | wrangler | 4.170.0 | dev server, deploy, local R2 | dev and deploy |
 | workerd compatibility date | 2026-11-23, `nodejs_compat` | JSPI and the APIs the SDK uses | the kernel may not load on older dates |
+| Workers Rate Limiting binding | `ratelimits` in wrangler.jsonc | per-key and per-address limits without storage | requests over the limit get 429 |
 | agents | 0.34.1 | `createMcpHandler`: stateless MCP over Streamable HTTP, no Durable Object (`McpAgent` is deprecated) | `/mcp` |
 | @modelcontextprotocol/server | 2.4.0 (exact peer of agents) | MCP server and tool registration | `/mcp` |
 | zod | 4.x | MCP tool input schemas (Standard Schema) | `/mcp` |

@@ -6,7 +6,11 @@ What passes between the pieces, and in what shape.
 
 HTTPS JSON. Every `/v1` and `/mcp` call carries
 `Authorization: Bearer bsk_<project>_<secret>` (`project` = `p` + 12 hex,
-`secret` = 48 hex). WebSockets (browsers cannot set headers) offer the key
+`secret` = 48 hex). A key reaches every machine of its project, or only
+the machines it was created for; such a key cannot create machines or
+manage keys (403) and sees other machines as missing (404). Each key may
+make 600 requests a minute, and each client address 20 share-fork or
+share-terminal requests a minute (429 beyond). WebSockets (browsers cannot set headers) offer the key
 as a subprotocol: `Sec-WebSocket-Protocol: backspin, bsk_...`; the server
 answers `backspin`. Every response has `x-trace-id`; a client may send its
 own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
@@ -15,7 +19,11 @@ own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
 | --- | --- | --- |
 | `POST /v1/projects` (admin token) | `{ label? }` | `{ project, key }` |
 | `POST /v1/admin/sweep-objects` (admin token) | `{ ids: [64-hex DO ids], dryRun? (default true) }` | `[{ id, verdict: kept/orphan/empty, why, wiped }]` |
-| `GET /v1/machines` | | `[{ id, name, createdMs, parentMachine, parentCheckpoint }]` |
+| `GET /v1/keys` (full key) | | `[{ id, label, createdMs, machines }]` (`machines` null: the whole project) |
+| `POST /v1/keys` (full key) | `{ label?, machines? }` | `{ id, key }`, the key shown once; with `machines` it reaches only those |
+| `POST /v1/keys/:id/rotate` (full key) | | `{ id, key }`: new secret, same id and scope; the old one stops at once |
+| `DELETE /v1/keys/:id` (full key) | | `{ ok }` |
+| `GET /v1/machines` | | `[{ id, name, createdMs, parentMachine, parentCheckpoint }]` (only the key's machines) |
 | `POST /v1/machines` | `{ name?, memoryMiB? (48-96) }` | MachineInfo |
 | `GET /v1/machines/:id` | | MachineInfo |
 | `DELETE /v1/machines/:id` | | `{ ok }` |
@@ -63,8 +71,9 @@ fromAt?, to?, toAt?}`. Results are the REST JSON as text content.
 RPC on stubs. Machine methods and the Project methods that log take the
 trace id first.
 
-- Project DO, named by project id: `createKey`, `verifyKey(secret)` (compares
-  SHA-256 hashes), `addMachine`, `removeMachine`, `hasMachine`,
+- Project DO, named by project id: `createKey(label, machines)`,
+  `verifyKey(secret)` (compares SHA-256 hashes, returns the key's id and
+  scope), `listKeys`, `rotateKey`, `revokeKey`, `addMachine`, `removeMachine`, `hasMachine`,
   `getMachine`, `listMachines`, `addShare`, `getShare`, `listShares`,
   `removeShare`. Tables are created by the first write.
 - Machine DO, named `<project>/<machine>` (a key for one project cannot name
@@ -106,7 +115,8 @@ Uint8Arrays as `{"$u8": base64}`. `fromWire` validates hashes and indices.
 The all-zero hash means "zeros": never stored. A disk index with no entry
 reads from the template.
 
-Project SQLite: `keys (id, hash, label, created_ms)`, `machines (id, name,
+Project SQLite: `keys (id, hash, label, created_ms, machines)` (`machines`:
+JSON list or NULL), `machines (id, name,
 created_ms, parent_machine, parent_checkpoint)`, `shares (id, machine,
 checkpoint, created_ms, expires_ms)`.
 
