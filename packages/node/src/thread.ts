@@ -8,6 +8,7 @@ import type { MachineHost, TerminalSocket } from "@backspin/engine/host";
 import { DEFAULT_MEMORY_MIB } from "@backspin/engine/kernel";
 import { MachineEngine } from "@backspin/engine/machine";
 import { coreDevices, createKernelOn } from "unkernel/core";
+import { sqliteAlarms } from "./alarms.ts";
 import { cachedImage } from "./image.ts";
 import { guestNetwork } from "./net.ts";
 import { machineDb } from "./paths.ts";
@@ -22,21 +23,10 @@ const { name, dataDir, guestNet } = workerData as ThreadData;
 const post = (m: FromThread) => port.postMessage(m);
 
 const sql = openSqlite(machineDb(dataDir, name));
-const ALARM_TABLE = "CREATE TABLE IF NOT EXISTS host_alarm (k INTEGER PRIMARY KEY CHECK (k = 0), at INTEGER NOT NULL)";
-const hasAlarmTable = () => sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'host_alarm'").length > 0;
-let timer: ReturnType<typeof setTimeout> | null = null;
+const alarms = sqliteAlarms(sql, async (retry) => (await engine).alarm(retry));
 
 const kernel = readFile(fileURLToPath(import.meta.resolve("unkernel/unkernel.wasm"))).then((b) => WebAssembly.compile(b));
 const records = fsRecords(dataDir);
-
-function schedule(atMs: number): void {
-	if (timer) clearTimeout(timer);
-	timer = setTimeout(() => {
-		timer = null;
-		if (hasAlarmTable()) sql.exec("DELETE FROM host_alarm");
-		void engine.then((e) => e.alarm(0)).catch(() => {});
-	}, Math.max(0, atMs - Date.now()));
-}
 
 const engine = kernel.then((module) => {
 	const platform = { defaultKernel: () => module, defaultMemoryMiB: () => DEFAULT_MEMORY_MIB, devices: coreDevices };
@@ -50,18 +40,10 @@ const engine = kernel.then((module) => {
 		// Node compiles wasm at run time, so the JIT is on here.
 		startKernel: (opts) => createKernelOn(platform, { jit: true, ...opts }),
 		network: (onError) => guestNetwork(guestNet, onError),
-		setAlarm: async (atMs) => {
-			sql.exec(ALARM_TABLE);
-			sql.exec("INSERT INTO host_alarm (k, at) VALUES (0, ?) ON CONFLICT (k) DO UPDATE SET at = excluded.at", atMs);
-			schedule(atMs);
-		},
-		deleteAlarm: async () => {
-			if (hasAlarmTable()) sql.exec("DELETE FROM host_alarm");
-			if (timer) clearTimeout(timer);
-			timer = null;
-		},
+		setAlarm: async (atMs) => alarms.set(atMs),
+		deleteAlarm: async () => alarms.delete(),
 		deleteAll: async () => {
-			if (timer) clearTimeout(timer);
+			alarms.delete();
 			for (const r of sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")) sql.exec(`DROP TABLE "${r.name}"`);
 		},
 		// node:sqlite writes are durable when exec returns; the server terminates this thread.
@@ -70,8 +52,7 @@ const engine = kernel.then((module) => {
 			return new Promise<never>(() => {});
 		},
 	};
-	const due = hasAlarmTable() ? sql.exec<{ at: number }>("SELECT at FROM host_alarm")[0] : undefined;
-	if (due) schedule(due.at);
+	alarms.resume();
 	return new MachineEngine(host);
 });
 
