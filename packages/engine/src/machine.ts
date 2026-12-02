@@ -497,6 +497,8 @@ export class MachineEngine {
 		const job: JobInfo = { id, startedMs: Date.now(), done: false, exitCode: null };
 		this.store.setMeta("jobs", JSON.stringify([...this.jobs(), job]));
 		this.logger(trace).log("job.start", { job: id, checkpoint: cp.id });
+		// The checkpoint above predates the process; without this one an eviction before the first periodic checkpoint loses the job.
+		await this.checkpointNow(trace, "job", null);
 		return job;
 	}
 

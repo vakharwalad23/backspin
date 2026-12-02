@@ -161,8 +161,9 @@ checkpoint, an eviction can lose up to `idleMs` (5 min) of those.
 (5 min): checkpoint (`idle`), mark sleeping, delete the alarm, abort. A
 sleeping machine costs storage only; the next request restores it.
 
-**Jobs.** `POST /jobs` checkpoints, then starts the command detached
-(`setsid`) with its pid, output and exit code under
+**Jobs.** `POST /jobs` checkpoints, starts the command detached
+(`setsid`), and checkpoints again with the job running, so an eviction
+at any point after the call returns resumes it. Its pid, output and exit code live under
 `/var/lib/backspin/jobs`. The machine stays awake while a job runs; ticks
 poll for the exit code, and a job whose process is gone without one ends
 as lost (exit code null). A job is part of the guest, so it survives
