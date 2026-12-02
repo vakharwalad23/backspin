@@ -162,8 +162,12 @@ its recorded pack gone republishes those chunks.
   more. Guest disk writes are mostly sequential (journal, extents), so
   the disk keeps 64 KiB. `POST /checkpoints {"analyze": true}` reports
   these counts for any machine.
-- **WebCrypto SHA-256, truncated to 128 bits.** Native in workerd and Node;
-  a wasm BLAKE3 would have to be a static import and runs without SIMD.
+- **WebCrypto SHA-256, truncated to 128 bits.** On 16 KiB chunks it hashed
+  about 1.0 GB/s against 0.95 GB/s for hash-wasm's BLAKE3 (Node 24,
+  2026-12-02; about 50 ms per 48 MiB guest either way), and BLAKE3 in wasm
+  would have to be a static module import, since workerd cannot compile wasm
+  at run time. 2^64 chunks before a likely collision is far beyond any
+  machine's history.
 - **Whole-image fetch, not range reads.** The Alpine erofs is 4 MB and boot
   touches most of its metadata; one R2 GET per isolate is cheaper than
   dozens of range reads.
