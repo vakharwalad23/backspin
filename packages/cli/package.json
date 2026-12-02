@@ -3,14 +3,41 @@
   "version": "0.1.0",
   "description": "CLI for backspin: rewind, branch, diff and share running Linux machines on Cloudflare",
   "license": "MIT",
+  "keywords": [
+    "linux",
+    "wasm",
+    "unkernel",
+    "cloudflare",
+    "durable-objects",
+    "time-travel",
+    "checkpoint",
+    "cli"
+  ],
+  "homepage": "https://github.com/vakharwalad23/backspin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/vakharwalad23/backspin.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/vakharwalad23/backspin/issues"
+  },
   "type": "module",
-  "bin": { "backspin": "./dist/bin.js" },
-  "files": ["dist"],
-  "engines": { "node": ">=24" },
+  "bin": {
+    "backspin": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "pnpm typecheck && pnpm test && pnpm build"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",

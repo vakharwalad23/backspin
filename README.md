@@ -73,7 +73,10 @@ reaches only those machines (it cannot create machines or manage keys);
 ## CLI
 
 `packages/cli` (Node 24, no dependencies; `pnpm --filter backspin build`,
-then `node packages/cli/dist/bin.js` or `npm link`):
+then `node packages/cli/dist/bin.js` or `npm link`). It is ready to publish
+as `backspin` on npm (the name is free as of 2026-12-02): `cd packages/cli
+&& npm publish` typechecks, tests and builds first, and ships only `dist/`
+and the LICENSE.
 
 ```sh
 backspin login https://backspin-dev.<account>.workers.dev bsk_...
@@ -214,7 +217,7 @@ instead of 40 s eviction-loss bound.
 
 ## License and credits
 
-backspin's own code is MIT.
+backspin's own code is MIT ([LICENSE](LICENSE)).
 
 - [unkernel](https://github.com/pithings/unkernel) by Pooya Parsa: the JS SDK
   is MIT; the kernel bundle `unkernel.wasm` (shipped inside the Worker) is
