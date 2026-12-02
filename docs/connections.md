@@ -44,7 +44,9 @@ bytesTotal, chunksNew, chunksTotal, pinned }`. `reason` is one of `boot`,
 `manual`, `exec`, `periodic`, `prompt`, `idle`, `job`; manual checkpoints
 with a label are pinned (kept past retention). MachineInfo: `{ id, name, kind, state, createdMs, expiresMs,
 head, checkpoints, storedChunks, storedBytes, written: { rows, bytes, chunks },
-jobs }` (`written` counts SQLite writes since the object last started).
+guestActivity: { switches, idles, yields } | null, jobs }` (`written` counts
+SQLite writes since the object last started; `guestActivity` is the guest
+scheduler's counters, null while asleep).
 
 Terminal stream: binary frames are terminal bytes both ways; a text frame
 `{"type":"resize","cols":N,"rows":N}` resizes; other text frames are input.

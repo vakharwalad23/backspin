@@ -117,11 +117,20 @@ original is never touched.
 (the patched SDK yields through timers). Each alarm tick (10 s) is a new
 invocation, which resets the CPU budget (`limits.cpu_ms` 300000), keeps
 the object resident and does housekeeping: poll jobs, hydrate branches,
-periodic checkpoint every `checkpointIntervalMs` (30 s) while active, GC
-hourly. The alarm re-arms first, so a crash mid-tick does not end the
-chain. After a restart or deploy, the next tick (or request) finds no
-kernel and resumes from the latest checkpoint: at most one checkpoint
-interval plus one tick of guest work is lost (40 s by default).
+periodic checkpoints, GC hourly. The alarm re-arms first, so a crash
+mid-tick does not end the chain. After a restart or deploy, the next tick
+(or request) finds no kernel and resumes from the latest checkpoint.
+
+A periodic checkpoint is taken only if something happened since the last
+one: user activity (an API call, terminal input), a disk flush that
+changed chunks, CPU-bound guest work (the kernel's yield counter rises;
+an idle guest yields 0 times in 10 s, a busy loop about 450, measured
+2026-12-02) or a running job. The interval is `checkpointIntervalMs`
+(30 s) while a user was active in the last minute or a job runs, and four
+times that for background work alone. So an eviction loses at most 40 s
+of a job's or an active user's work, at most 130 s of other background
+work, and none of a quiet guest's (its in-memory changes are captured by
+the idle checkpoint before it sleeps, or the next active one).
 
 **Idle.** No API call, terminal input or running job for `idleMs`
 (5 min): checkpoint (`idle`), mark sleeping, delete the alarm, abort. A

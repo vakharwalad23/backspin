@@ -104,8 +104,11 @@ and one per day for a month; label a checkpoint to keep it).
 - **48 MiB guest memory** by default (36 MiB usable; 48-96 with
   `memoryMiB`). One 128 MB isolate can host several Durable Objects, so
   larger guests risk out-of-memory resets when two land together.
-- **Eviction loses at most one checkpoint interval plus one tick** (30 s +
-  10 s by default) of guest work; idle sleeps lose nothing.
+- **Eviction loses at most 40 s** of a job's or an active user's work
+  (30 s checkpoint interval plus a 10 s tick), at most 130 s of background
+  work nobody is watching (run long work as a job for the tight bound),
+  and nothing at idle sleep. Quiet guests are not checkpointed at all
+  until something happens.
 - **Rewind restarts the object**: open terminals reconnect; TCP connections
   and `exec` calls in flight are reset (unkernel's restore semantics).
 - **Diff compares file contents and existence**, not permissions or times.
@@ -158,19 +161,22 @@ the rest of the day.
 | Item | Per day | Per month | At list price |
 | --- | --- | --- | --- |
 | Duration: 7,800 s awake x 128 MB | 975 GB-s | 29,250 GB-s | $0.37 |
-| Rows written: 717/min active (checkpoint chunks, disk map, manifests, alarms), ~180/min idle | ~88,000 | ~2.6 M | $2.63 |
+| Rows written: 717/min active (checkpoint chunks, disk map, manifests, alarms); quiet minutes write only the alarm row | ~86,000 | ~2.6 M | $2.58 |
 | Requests: alarm ticks + API calls | ~1,500 | ~45,000 | $0.01 |
 | SQLite storage at steady state (retention x measured bytes per checkpoint; estimate) | | 0.3-1 GB | $0.06-0.20 |
 
-So about **$3 per machine-month at list price**, dominated by rows written,
+So about **$3 per machine-month at list price**, dominated by rows written
+during active use,
 and **inside the Paid plan's included usage** for roughly 13 such machines
 (duration) or 19 (rows). A sleeping machine costs only its storage. A
 machine kept busy 24/7 is 324,000 GB-s, about $4.05 of duration per month,
 plus rows for its checkpoints. R2 is used only when sharing, branching or
 diffing: a branch writes a few 8 MB packs (Class A, $4.50 per million) and
-stores them until the transfer finishes. The biggest lever is the
-checkpoint interval: 60 s instead of 30 s roughly halves rows written, at
-the price of a 70 s instead of 40 s eviction-loss bound.
+stores them until the transfer finishes. Quiet minutes cost almost no
+rows, since a guest that does nothing is not checkpointed again. The
+biggest remaining lever is the checkpoint interval during active use: 60 s
+instead of 30 s roughly halves rows written, at the price of a 70 s
+instead of 40 s eviction-loss bound.
 
 ## License and credits
 

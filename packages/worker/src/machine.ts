@@ -54,6 +54,8 @@ export interface MachineInfo {
 	storedBytes: number;
 	/** SQLite rows and bytes this object wrote since it last started (chunks, disk map, manifests, meta; alarms excluded). */
 	written: { rows: number; bytes: number; chunks: number };
+	/** The guest scheduler's counters since this kernel started (null while asleep). */
+	guestActivity: { switches: number; idles: number; yields: number } | null;
 	jobs: JobInfo[];
 }
 
@@ -91,6 +93,8 @@ const JOB_DIR = "/var/lib/backspin/jobs";
 const MAX_OUTPUT = 1 << 20;
 
 const SNAP_RETRIES = 5;
+const QUIET_YIELDS = 5;
+const USER_ACTIVE_MS = 60_000;
 // Each prompt runs the bs-prompt host command, so the host knows a command just finished.
 const PROMPT_HOOK = `case "$PS1" in *bs-prompt*) ;; *) PS1='$(bs-prompt)'"$PS1" ;; esac`;
 
@@ -120,7 +124,8 @@ export class Machine extends DurableObject<Env> {
 	private lastActivityMs = Date.now();
 	private lastCheckpointMs = 0;
 	private lastGcMs = Date.now();
-	private sinceCheckpoint = { bytes: 0, chunks: 0 };
+	/** What happened since the last checkpoint: new disk chunks, flushes that changed the disk, user activity. */
+	private sinceCheckpoint = { bytes: 0, chunks: 0, flushes: 0, touched: false, yields: 0 };
 	private promptDirty = false;
 	private hydrating = false;
 	private prints: Uint32Array | null = null;
@@ -202,6 +207,7 @@ export class Machine extends DurableObject<Env> {
 			storedChunks: totals.count,
 			storedBytes: totals.bytes,
 			written: { rows: this.store.stats.rowsWritten, bytes: this.store.stats.bytesWritten, chunks: this.store.stats.chunksWritten },
+			guestActivity: this.guestActivity(),
 			jobs: this.jobs(),
 		};
 	}
@@ -212,8 +218,14 @@ export class Machine extends DurableObject<Env> {
 		return this.info(trace);
 	}
 
+	private guestActivity(): { switches: number; idles: number; yields: number } | null {
+		const s = this.vm?.stats();
+		return s ? { switches: s.switches, idles: s.idles, yields: s.yields } : null;
+	}
+
 	private touch(): void {
 		this.lastActivityMs = Date.now();
+		this.sinceCheckpoint.touched = true;
 	}
 
 	private async ensureRunning(trace: string): Promise<Vm> {
@@ -306,6 +318,7 @@ export class Machine extends DurableObject<Env> {
 			onFlush: (s) => {
 				this.sinceCheckpoint.bytes += s.bytes;
 				this.sinceCheckpoint.chunks += s.newChunks;
+				if (s.chunks) this.sinceCheckpoint.flushes++;
 			},
 		});
 	}
@@ -377,7 +390,7 @@ export class Machine extends DurableObject<Env> {
 			}
 			const m: Manifest = manifest;
 			this.store.setMeta("head", m.id);
-			this.sinceCheckpoint = { bytes: 0, chunks: 0 };
+			this.sinceCheckpoint = { bytes: 0, chunks: 0, flushes: 0, touched: false, yields: vm.stats().yields };
 			this.lastCheckpointMs = Date.now();
 			log.child({ checkpoint: m.id }).log("checkpoint.create", { reason, bytesNew: m.bytesNew, chunksNew: m.chunksNew, bytesTotal: m.bytesTotal, ...churn });
 			const { memory: _m, disk: _d, host: _h, ...summary } = m;
@@ -663,13 +676,31 @@ export class Machine extends DurableObject<Env> {
 				sleep = true;
 				return;
 			}
-			if (now - this.lastCheckpointMs >= cfg.checkpointIntervalMs) await this.checkpointNow(trace, busy ? "job" : "periodic", null);
+			if (now - this.lastCheckpointMs >= this.checkpointInterval(cfg, busy, now) && this.changedSinceCheckpoint(busy))
+				await this.checkpointNow(trace, busy ? "job" : "periodic", null);
 			if (now - this.lastGcMs >= GC_EVERY_MS) await this.runGc(trace);
 		} catch (e) {
 			log.log("tick.failed", { error: String(e) }, "warn");
 		} finally {
 			if (sleep) await this.abortDurably("idle");
 		}
+	}
+
+	/**
+	 * A quiet guest is not checkpointed again: no user activity, no disk
+	 * change and no CPU-bound work (the kernel yields only while it computes;
+	 * an idle guest yields 0 times in 10 s, a busy loop ~450, measured
+	 * 2026-12-02). Its memory is captured by the idle checkpoint before sleep.
+	 */
+	private changedSinceCheckpoint(busy: boolean): boolean {
+		const s = this.sinceCheckpoint;
+		const yields = this.vm?.stats().yields ?? s.yields;
+		return busy || s.touched || s.flushes > 0 || yields - s.yields > QUIET_YIELDS;
+	}
+
+	/** The base interval while a user or a job is active, four times it for background work alone. */
+	private checkpointInterval(cfg: MachineConfig, busy: boolean, now: number): number {
+		return busy || now - this.lastActivityMs < USER_ACTIVE_MS ? cfg.checkpointIntervalMs : cfg.checkpointIntervalMs * 4;
 	}
 
 	/** Copies a branch's remaining disk chunks from the shared tier, a slice per tick. */
