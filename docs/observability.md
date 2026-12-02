@@ -54,6 +54,7 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `machine.expired`, `machine.delete` | Machine | forks at TTL; deletes |
 | `machine.ttl` | Machine | fork or helper expiry time |
 | `terminal.open` | Machine | |
+| `machine.http` | Machine | a request through the port proxy: port, method, status (no path) |
 | `diff.done`, `diff.script` | helper Machine | `diff.script` when the helper's shell failed or found nothing |
 | `disk.error` | Machine | a block request failed |
 | `net.error` | Machine | a guest TCP connection could not open (port only, no host) |

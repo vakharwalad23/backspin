@@ -263,6 +263,19 @@ const tests: Record<string, () => Promise<void>> = {
 		await api("DELETE", `/v1/machines/${m.id}`);
 	},
 
+	async ports() {
+		const m = await create("e2e-ports");
+		await exec(m.id, "apk add -q busybox-extras && mkdir -p /tmp/www && echo served-by-guest > /tmp/www/index.html && httpd -p 127.0.0.1:8080 -h /tmp/www");
+		const [res, ms] = await timed(() => fetch(`${BASE}/v1/machines/${m.id}/ports/8080/index.html`, { headers: { authorization: `Bearer ${KEY}` } }));
+		check("a guest port answers through the proxy", res.status === 200 && (await res.text()).includes("served-by-guest"), `status ${res.status}`);
+		const none = await fetch(`${BASE}/v1/machines/${m.id}/ports/9999/`, { headers: { authorization: `Bearer ${KEY}` } });
+		check("a closed guest port is 502", none.status === 502, `status ${none.status}`);
+		const anon = await fetch(`${BASE}/v1/machines/${m.id}/ports/8080/index.html`);
+		check("the port proxy needs the key", anon.status === 401, `status ${anon.status}`);
+		report.ports = { proxyMs: ms };
+		await api("DELETE", `/v1/machines/${m.id}`);
+	},
+
 	/** Five minutes of light interactive use: the basis of the README cost note. */
 	async cost() {
 		const m = await create("e2e-cost");

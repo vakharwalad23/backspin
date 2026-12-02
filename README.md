@@ -61,6 +61,10 @@ curl -s -X POST -H "$K" -H "$J" -d '{"cmd":"make -j1 all"}' $B/v1/machines/$M/jo
 The terminal is a WebSocket at `/v1/machines/:id/terminal` (key as the
 second subprotocol: `["backspin", key]`).
 
+A server in the guest is reachable through the API:
+`/v1/machines/:id/ports/8080/some/path` proxies any request to the guest's
+127.0.0.1:8080 (HTTP/1.1, the key required, never forwarded).
+
 Keys: `POST /v1/keys {"label":"ci","machines":["m..."]}` issues a key that
 reaches only those machines (it cannot create machines or manage keys);
 `POST /v1/keys/:id/rotate` replaces a key's secret and `DELETE
@@ -83,6 +87,7 @@ backspin branch m123 --name experiment
 backspin diff m123 c0abc...             # + added, - removed, ~ changed
 backspin share m123 --ttl 60
 backspin keys create --label ci --machines m123   # a key for one machine
+backspin port m123 8080 /index.html     # a server inside the guest
 ```
 
 ## MCP
@@ -103,7 +108,8 @@ and one per day for a month; label a checkpoint to keep it).
 
 - **Outbound TCP only.** The guest's TCP goes out through the Durable
   Object (`cloudflare:sockets`) and names resolve over DNS-over-HTTPS, so
-  `apk add`, `git clone` and `curl` work. No inbound connections, no UDP
+  `apk add`, `git clone` and `curl` work. Inbound only through the
+  authenticated HTTP port proxy (no raw TCP, no TLS termination), no UDP
   beyond DNS, no ICMP, and `cloudflare:sockets` refuses private ranges and
   Cloudflare's own IPs (sites behind Cloudflare are unreachable over TCP).
   Open connections reset on rewind and restart.

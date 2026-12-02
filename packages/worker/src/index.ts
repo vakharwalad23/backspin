@@ -126,6 +126,13 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 		throw new ApiError(405, "method not allowed");
 	}
 
+	if (sub === "ports" && subId) {
+		// Everything after /ports/:port/ is the guest's path, query included.
+		const prefix = `/v1/machines/${id}/ports/${subId}`;
+		const path = (url.pathname.slice(prefix.length) || "/") + url.search;
+		return svc.httpPort(id, Number(subId), path, req);
+	}
+
 	switch (`${method} ${sub ?? ""}`) {
 		case "GET ":
 			return json(await svc.info(id));

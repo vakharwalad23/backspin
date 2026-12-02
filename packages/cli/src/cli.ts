@@ -21,6 +21,7 @@ Usage: backspin <command> [args] [options]
   share <machine> [cp] [--ttl M] share link to a moment (TTL in minutes)
   job <machine> <cmd...>         start a detached job; job <machine> --id J shows it
   restart <machine>              resume from the latest checkpoint
+  port <machine> <port> [path]   HTTP GET to a server on the guest's loopback port
   keys [create|rotate|revoke]    list keys; create [--label L] [--machines m1,m2]; rotate <id>; revoke <id>
   rm <machine>                   delete a machine and its history
 
@@ -187,6 +188,13 @@ export async function main(argv: string[]): Promise<void> {
 			return print(await api(cfg, "POST", `${base()}/restart`));
 		case "rm":
 			return print(await api(cfg, "DELETE", base()));
+		case "port": {
+			if (!rest[0]) throw new Error("usage: backspin port <machine> <port> [path]");
+			const res = await fetch(`${cfg.url}${base()}/ports/${rest[0]}${rest[1]?.startsWith("/") ? rest[1] : `/${rest[1] ?? ""}`}`, { headers: { authorization: `Bearer ${cfg.key}` } });
+			process.stdout.write(Buffer.from(await res.arrayBuffer()));
+			if (!res.ok) process.exitCode = 1;
+			return;
+		}
 		case "keys":
 			if (!m) return print(await api(cfg, "GET", "/v1/keys"));
 			if (m === "create") return print(await api(cfg, "POST", "/v1/keys", { label: o.label, machines: o.machines ? o.machines.split(",") : undefined }));

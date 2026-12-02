@@ -41,6 +41,7 @@ own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
 | `GET /v1/machines/:id/jobs[/:job]` | | job list / job with `log` (last 64 KiB) |
 | `POST /v1/machines/:id/gc` | | MachineInfo |
 | `GET /v1/machines/:id/terminal` | WebSocket, `cols`, `rows` | terminal stream |
+| `ANY /v1/machines/:id/ports/:port/<path>` | any body | the guest server's response; 502 if nothing listens on its 127.0.0.1:port. `Authorization`, cookies and `cf-*` headers are not forwarded. HTTP/1.1 only: no TLS, no WebSocket upgrades |
 | `GET /s/:share` | | share page (no auth: the id is the secret) |
 | `GET /s/:share/info` | | `{ checkpoint, createdMs, expiresMs, label, at }` |
 | `POST /s/:share/forks` | `{ ttlSeconds? }` (60-1800) | `{ fork, expiresMs }` |
@@ -137,6 +138,8 @@ checkpoint, created_ms, expires_ms)`.
   disks of the two moments.
 - Exec and terminals: the SDK's kwtty over vsock port 1022 (`vm.exec`,
   `vm.spawn` with a pty).
+- Guest ports: `vm.fetch()`, HTTP/1.1 over a kwtty connection to the guest's
+  127.0.0.1:<port>, one connection per request.
 - Host command `bs-prompt` (SDK `commands`, `/run/kw/bin`): called from PS1.
 - Snapshot/restore through the patched SDK: `snapshot({ liveMemory, commit,
   hold })` and `restore: { memoryBytes, fillMemory }`.

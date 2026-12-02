@@ -474,6 +474,29 @@ export class Machine extends DurableObject<Env> {
 		return { stdout: clip(r.stdout), stderr: clip(r.stderr), exitCode: r.exitCode, signal: r.signal, checkpoint: cp?.id ?? null, ms: Date.now() - t0 };
 	}
 
+	/**
+	 * HTTP to a server on the guest's loopback port, over vsock (the SDK's
+	 * fetchOver: HTTP/1.1, one connection per request, no TLS or upgrades).
+	 * The caller's credentials never reach the guest.
+	 */
+	async httpPort(trace: string, port: number, path: string, req: Request): Promise<Response> {
+		if (!Number.isInteger(port) || port < 1 || port > 65535) throw new MachineError(400, "port must be 1-65535");
+		this.touch();
+		const vm = await this.ensureRunning(trace);
+		const headers = new Headers(req.headers);
+		for (const h of ["authorization", "cookie", "host", "x-trace-id", "cf-connecting-ip", "x-forwarded-for", "x-real-ip"]) headers.delete(h);
+		for (const h of [...headers.keys()]) if (h.startsWith("cf-")) headers.delete(h);
+		const body = req.method === "GET" || req.method === "HEAD" ? undefined : req.body;
+		let res: Response;
+		try {
+			res = await vm.fetch(new Request(`http://localhost:${port}${path}`, { method: req.method, headers, body, redirect: "manual" }));
+		} catch (e) {
+			throw new MachineError(502, `nothing answered on guest port ${port}: ${e instanceof Error ? e.message : String(e)}`);
+		}
+		this.logger(trace).log("machine.http", { port, method: req.method, status: res.status });
+		return res;
+	}
+
 	/** Runs a detached job that keeps the machine awake until it exits, across restarts. */
 	async startJob(trace: string, cmd: string): Promise<JobInfo> {
 		this.touch();

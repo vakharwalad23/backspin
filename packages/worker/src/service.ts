@@ -287,6 +287,11 @@ export class Service {
 		return this.call(() => m.info(this.trace));
 	}
 
+	async httpPort(id: string, port: number, path: string, req: Request): Promise<Response> {
+		const m = await this.owned(id);
+		return this.call(() => m.httpPort(this.trace, port, path, req));
+	}
+
 	async terminal(id: string, req: Request): Promise<Response> {
 		const m = await this.owned(id);
 		return m.fetch(req);
