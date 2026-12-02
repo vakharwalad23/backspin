@@ -1,8 +1,38 @@
 diff --git a/dist/_chunks/core.mjs b/dist/_chunks/core.mjs
-index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372bad741dc668ab2fda96f8f49ce2c541de9021f845b070b3907a0553cc 100644
+index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..8b10a220c12d61dd89661b32c10fd149297b5797bddd6b9ef655f202444d9a30 100644
 --- a/dist/_chunks/core.mjs
 +++ b/dist/_chunks/core.mjs
-@@ -19735,11 +19735,23 @@ function dropStack(resumers, task) {
+@@ -1824,6 +1824,7 @@ var VsockDevice = class {
+ 				}
+ 				const n = len >>> 0;
+ 				const u8 = new Uint8Array(this.#memory().buffer);
++				if (n > 69632 || n && Number(data) + n > u8.length || Number(hdr) + 44 > u8.length) return -22;
+ 				const pkt = new Uint8Array(44 + n);
+ 				pkt.set(u8.subarray(Number(hdr), Number(hdr) + 44));
+ 				if (n) pkt.set(u8.subarray(Number(data), Number(data) + n), 44);
+@@ -18197,15 +18198,21 @@ var BlockHost = class {
+ 		const nseg = dv.getUint32(p + 24, true);
+ 		const d = this.disks[dev];
+ 		if (!d) return -19;
++		if (op !== OP_FLUSH && (!Number.isSafeInteger(off) || !Number.isSafeInteger(bytes))) return -22;
++		if ((op === OP_READ || op === OP_WRITE) && (bytes > 16777216 || nseg > 4096)) return -22;
+ 		if (op !== OP_FLUSH && off + bytes > d.size) return -5;
+ 		const views = [];
+ 		if (op === OP_READ || op === OP_WRITE) {
+ 			const u8 = this.k.u8();
++			let sum = 0;
+ 			for (let i = 0; i < nseg; i++) {
+ 				const a = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i, true));
+ 				const l = Number(dv.getBigUint64(p + REQ_SEGS + 16 * i + 8, true));
++				if (l > bytes || a + l > u8.length) return -22;
++				sum += l;
+ 				views.push(u8.subarray(a, a + l));
+ 			}
++			if (sum !== bytes) return -22;
+ 		}
+ 		let r;
+ 		try {
+@@ -19735,11 +19742,23 @@ function dropStack(resumers, task) {
  function realtimeNs() {
  	return BigInt(Date.now()) * 1000000n;
  }
@@ -27,7 +57,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  	} catch {
  		shortWaitWord = null;
  	}
-@@ -19749,7 +19761,9 @@ function shortWait(done, ms) {
+@@ -19749,7 +19768,9 @@ function shortWait(done, ms) {
  }
  let yieldChannel;
  const yieldWaiters = [];
@@ -37,7 +67,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  	if (typeof setImmediate === "function") return new Promise((r) => setImmediate(r));
  	if (!yieldChannel) {
  		const ch = new MessageChannel();
-@@ -19796,7 +19810,7 @@ var WasiHost = class {
+@@ -19796,7 +19817,7 @@ var WasiHost = class {
  		this.u8Cache = null;
  	}
  	monotonicMs() {
@@ -46,7 +76,15 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  	}
  	clockNs(id) {
  		return id === CLOCK_REALTIME ? realtimeNs() : BigInt(Math.round(this.monotonicMs() * 1e6));
-@@ -19947,7 +19961,7 @@ var WasiHost = class {
+@@ -19817,6 +19838,7 @@ var WasiHost = class {
+ 		return this.u8Cache;
+ 	}
+ 	iovecs(iovs, n) {
++		if (n > 1024) throw new RangeError(`iovec count ${n}`);
+ 		const dv = this.dv();
+ 		const out = [];
+ 		for (let i = 0; i < n; i++) out.push([dv.getUint32(iovs + 8 * i, true), dv.getUint32(iovs + 8 * i + 4, true)]);
+@@ -19947,7 +19969,7 @@ var WasiHost = class {
  				if (id > CLOCK_THREAD_CPUTIME) return ERRNO.INVAL;
  				const p = k.poller;
  				if (p !== null) p.poll();
@@ -55,7 +93,48 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  				dv.setUint32(time, ns >>> 0, true);
  				dv.setUint32(time + 4, Math.floor(ns / 4294967296), true);
  				return ERRNO.SUCCESS;
-@@ -22612,7 +22626,8 @@ var Kernel = class Kernel {
+@@ -19968,7 +19990,7 @@ var WasiHost = class {
+ 				for (const [p, len] of w.iovecs(iovs, n)) {
+ 					if (!len) continue;
+ 					if (f.type === "stdout") k.consoleWrite(u8, p, len);
+-					else w.stderr = (w.stderr + decoder$2.decode(u8.slice(p, p + len))).slice(-4096);
++					else w.stderr = (w.stderr + decoder$2.decode(u8.subarray(Math.max(p, p + len - 4096), p + len))).slice(-4096);
+ 					total += len;
+ 				}
+ 				w.dv().setUint32(nwritten, total, true);
+@@ -20029,6 +20051,7 @@ var WasiHost = class {
+ 				return ERRNO.SUCCESS;
+ 			},
+ 			path_open(dirfd, _dirflags, path, pathLen, oflags, _rightsBase, _rightsInheriting, _fdflags, opened) {
++				if (pathLen > 4096) return ERRNO.INVAL;
+ 				const d = w.fds.get(dirfd);
+ 				if (!d) return ERRNO.BADF;
+ 				if (d.type !== "dir") return ERRNO.NOTDIR;
+@@ -20050,6 +20073,7 @@ var WasiHost = class {
+ 			poll_oneoff: new WebAssembly.Suspending((inp, out, nsubs, nevents) => {
+ 				if (k.result) return never();
+ 				if (!nsubs) return ERRNO.INVAL;
++				if (nsubs > 4096) throw new RangeError(`poll_oneoff: ${nsubs} subscriptions`);
+ 				const subs = w.subscriptions(inp, nsubs);
+ 				const now = w.ready(subs);
+ 				if (now.length) {
+@@ -22352,6 +22376,7 @@ var Kernel = class Kernel {
+ 		this.irqAddr = void 0;
+ 	}
+ 	receiveFrame(frame) {
++		if (this.netRx.length >= 4096) return;
+ 		this.netRx.push(frame);
+ 		this.setIrqBits(4);
+ 		this.wake();
+@@ -22536,6 +22561,7 @@ var Kernel = class Kernel {
+ 				return 0n;
+ 			},
+ 			wasm_driver_net_send(buf, len) {
++				if (len > 65550n) return -22n;
+ 				const p = Number(buf);
+ 				k.opts.net?.send(k.u8().slice(p, p + Number(len)));
+ 				return len;
+@@ -22612,7 +22638,8 @@ var Kernel = class Kernel {
  			});
  		});
  	}
@@ -65,7 +144,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  		if (this.irqAddr === void 0 || this.result) return Promise.reject(/* @__PURE__ */ new Error("snapshot: the kernel is not running"));
  		if (this.snapshotWaiter || this.snapshotHeld) return Promise.reject(/* @__PURE__ */ new Error("snapshot: one is in progress"));
  		if (commit !== void 0 && typeof commit !== "function") return Promise.reject(/* @__PURE__ */ new TypeError("snapshot: commit must be a function"));
-@@ -22637,7 +22652,8 @@ var Kernel = class Kernel {
+@@ -22637,7 +22664,8 @@ var Kernel = class Kernel {
  			stop: stop || !!commit,
  			commit,
  			commitTimeoutMs: Math.max(0, Number(commitTimeoutMs) || 0),
@@ -75,7 +154,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  		});
  		this.setIrqBits(256 | (dropCaches ? 2048 : 0));
  		this.wake();
-@@ -22648,11 +22664,12 @@ var Kernel = class Kernel {
+@@ -22648,11 +22676,12 @@ var Kernel = class Kernel {
  		if (!this.exports?.kw_resume) throw new Error("snapshot: this kernel cannot resume one (no kw_resume)");
  		if (s.fingerprint !== this.fingerprint) throw new Error(`snapshot: saved by another kernel build ("${s.fingerprint}", this one is "${this.fingerprint}")`);
  		const end = this.exports._end;
@@ -90,7 +169,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  		this.restoreDevices(s.devices ?? {});
  	}
  	devicesPresent() {
-@@ -22735,7 +22752,11 @@ var Kernel = class Kernel {
+@@ -22735,7 +22764,11 @@ var Kernel = class Kernel {
  			fingerprint: this.fingerprint,
  			cpus: this.cpus,
  			memory64: this.memory64,
@@ -103,7 +182,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  			monotonicMs: this.wasi.monotonicMs(),
  			consoleSize: this.consoleSize,
  			input,
-@@ -22944,7 +22965,7 @@ var Kernel = class Kernel {
+@@ -22944,7 +22977,7 @@ var Kernel = class Kernel {
  			const why = snapshotCpuMismatch(restore, this.cpus) ?? snapshotDiskMismatch(restore.disks ?? [], this.block.disks) ?? snapshotDeviceMismatch(restore.devices ?? {}, this.devicesPresent(), this.opts.net?.mac) ?? (this.camera.enabled ? this.camera.restoreMismatch(restore.devices?.camera) : null);
  			if (why) throw new Error(`snapshot: ${why}`);
  		}
@@ -112,7 +191,7 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  		const bundled = bundledBoot(module);
  		const initrd = restore ? null : this.opts.initrd === void 0 ? bundled.initrd : this.opts.initrd;
  		const cmdline = this.opts.cmdline ?? bundled.cmdline ?? "";
-@@ -22953,7 +22974,7 @@ var Kernel = class Kernel {
+@@ -22953,7 +22986,7 @@ var Kernel = class Kernel {
  		this.memory64 = restore ? restore.memory64 : guessed ? moduleIsMemory64(module) : !!this.opts.memory64;
  		this.sharedMemory = moduleIsSharedMemory(module);
  		if (restore) {
@@ -121,6 +200,25 @@ index f40b81b6aa1ac4faac2e41c98b23c83481ad98b9f3d591cd35fcc2d1c6a19825..e388372b
  			this.onStage("memory", {
  				mib: memoryMiB,
  				requestedMiB: memoryMiB,
+@@ -24428,7 +24461,8 @@ var NetStack = class {
+ 		const proto = f[23];
+ 		const src = dv.getUint32(26), dst = dv.getUint32(30);
+ 		const l4 = 14 + ihl;
+-		const end = Math.min(f.length, total ? 14 + total : f.length);
++		if (total < ihl || ihl < 20) return;
++		const end = Math.min(f.length, 14 + total);
+ 		if (end < l4) return;
+ 		const t = this.tunnel;
+ 		if (t && !this.ownRange(dst) && t.routesIPv4(dst)) {
+@@ -24871,7 +24905,7 @@ var NetStack = class {
+ 					i++;
+ 					continue;
+ 				}
+-				if (kind === 2) seg.mss = dv.getUint16(i + 2);
++				if (kind === 2 && i + 4 <= l4 + hl) seg.mss = Math.max(64, Math.min(dv.getUint16(i + 2), 65495));
+ 				if (kind === 3) seg.wscale = Math.min(f[i + 2], 14);
+ 				i += Math.max(2, f[i + 1]);
+ 			}
 diff --git a/package.json b/package.json
 index a0c7e58e394fed79cbb0705d45af2a4d7b75fc1680a7713f465a3be511371e61..bda15de9c23f4b1e12d6eb6f2cdab632009c706751861ecb5f24a62ddb06bbc9 100644
 --- a/package.json

@@ -48,3 +48,11 @@ follow ivarvong/unkernel's fork (MIT), re-done against the npm build.
    copy, so checkpointing a 64 MiB guest needs no extra 64 MiB.
 6. `restore: { memoryBytes, fillMemory }`: the restoring kernel fills its
    memory from chunks directly instead of from a full-size buffer.
+7. Bounds on guest-supplied lengths and counts in the host code (after
+   ivarvong/unkernel's hardening): kwblk requests at most 16 MiB and 4096
+   segments that add up to the request inside guest memory; one Ethernet
+   frame per network send, at most 4096 queued received frames, a sane IPv4
+   total length and a clamped TCP MSS; vsock packets at most 68 KiB inside
+   guest memory; at most 1024 iovecs, 4096 poll subscriptions and 4096-byte
+   paths in WASI. Without them a guest could make the host copy or allocate
+   gigabytes.

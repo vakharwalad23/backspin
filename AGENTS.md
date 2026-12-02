@@ -44,8 +44,10 @@ pushes and pull requests to dev and main; `e2e.yml` runs the end-to-end
 script against backspin-dev weekly or on demand (repository variable
 `BACKSPIN_URL`, secret `BACKSPIN_KEY` from a dedicated project).
 
-Local secrets go in `packages/worker/.dev.vars` (`ADMIN_TOKEN=...`), never
-in git; the deployment's come from `wrangler secret put ADMIN_TOKEN`.
+Local secrets go in `packages/worker/.dev.vars` (`ADMIN_TOKEN_SHA256=<sha256
+hex of the admin token>`), never in git; the deployment's come from
+`wrangler secret put ADMIN_TOKEN_SHA256`. The admin token itself is stored
+nowhere on the Cloudflare side.
 
 ## Rules
 

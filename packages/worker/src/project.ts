@@ -27,7 +27,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS shares (id TEXT PRIMARY KEY, machine TEXT NOT NULL, checkpoint TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER)`,
 ];
 
-async function sha256Hex(s: string): Promise<string> {
+export async function sha256Hex(s: string): Promise<string> {
 	return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
 }
 

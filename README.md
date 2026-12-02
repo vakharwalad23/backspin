@@ -25,15 +25,17 @@ disk chunks are stored.
 ```sh
 pnpm install
 images/upload-alpine.sh --local                # the Alpine image into wrangler dev's R2
-echo 'ADMIN_TOKEN=pick-a-long-random-string' > packages/worker/.dev.vars
+TOKEN=$(openssl rand -hex 24); echo "admin token: $TOKEN"   # keep it; only its hash is stored
+echo "ADMIN_TOKEN_SHA256=$(printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1)" > packages/worker/.dev.vars
 pnpm --filter @backspin/worker dev             # http://localhost:8787
 
-curl -X POST -H 'authorization: Bearer pick-a-long-random-string' localhost:8787/v1/projects
+curl -X POST -H "authorization: Bearer $TOKEN" localhost:8787/v1/projects
 # {"project":"p...","key":"bsk_p..._..."}   <- the API key, shown once
 ```
 
 Open http://localhost:8787, paste the key, press New. Deploy with
-`images/upload-alpine.sh --remote`, `wrangler secret put ADMIN_TOKEN` and
+`images/upload-alpine.sh --remote`, `wrangler secret put ADMIN_TOKEN_SHA256`
+(the hash, as above) and
 `pnpm --filter @backspin/worker deploy` (Workers Paid; the Worker is
 `backspin-dev`).
 
@@ -114,8 +116,12 @@ and one per day for a month; label a checkpoint to keep it).
 - **Diff compares file contents and existence**, not permissions or times.
 - **A share link is a bearer secret**: anyone with it can open forks until
   it is revoked (`DELETE /v1/shares/:id`) or expires.
-- Not for untrusted guests yet: a guest shares an isolate with the Worker's
-  bindings, so an escape from the kernel would reach them.
+- **Not for hostile guests yet.** Guest-supplied lengths in the SDK's
+  block, network, vsock and WASI host code are bounded (patch item 7) and
+  the Worker holds only a hash of the admin token, but a guest still runs
+  in an isolate that holds the Worker's bindings (R2, both Durable Object
+  namespaces) and may share it with other machines. Isolation per tenant
+  needs a Worker per tenant (Workers for Platforms, a paid add-on).
 
 ## Upgrading unkernel
 

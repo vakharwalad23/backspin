@@ -6,6 +6,6 @@ export interface Env {
 	PROJECT: DurableObjectNamespace<Project>;
 	BLOBS: R2Bucket;
 	ASSETS: Fetcher;
-	/** Bootstraps projects (wrangler secret). */
-	ADMIN_TOKEN?: string;
+	/** SHA-256 (hex) of the admin token that bootstraps projects (wrangler secret); the token itself is never stored. */
+	ADMIN_TOKEN_SHA256?: string;
 }

@@ -1,6 +1,6 @@
 import { createLogger, newTraceId, type Logger } from "@backspin/core/log";
 import type { Env } from "./env.ts";
-import { randomId } from "./project.ts";
+import { randomId, sha256Hex } from "./project.ts";
 import { ApiError, Service, asApiError, forkStub, openShareFork, readShare, type Target } from "./service.ts";
 import { sweepObjects } from "./admin.ts";
 import { sweepShared } from "./shared-gc.ts";
@@ -69,7 +69,7 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 	if (parts[0] !== "v1") return env.ASSETS.fetch(req);
 
 	if (parts[1] === "admin" && parts[2] === "sweep-objects" && method === "POST") {
-		requireAdmin(req, env);
+		await requireAdmin(req, env);
 		const b = await body(req);
 		const ids = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === "string" && /^[0-9a-f]{64}$/.test(x)) : [];
 		if (!ids.length || ids.length > 500) throw new ApiError(400, "ids: 1-500 Durable Object ids (64 hex)");
@@ -77,7 +77,7 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 	}
 
 	if (parts[1] === "projects" && method === "POST" && parts.length === 2) {
-		requireAdmin(req, env);
+		await requireAdmin(req, env);
 		const project = `p${randomId(6)}`;
 		const b = await body(req);
 		const key = await env.PROJECT.get(env.PROJECT.idFromName(project)).createKey(trace, project, str(b.label) ?? null);
@@ -172,8 +172,9 @@ function positive(v: unknown, name: string): number | undefined {
 	return v;
 }
 
-function requireAdmin(req: Request, env: Env): void {
-	if (!env.ADMIN_TOKEN || bearer(req) !== env.ADMIN_TOKEN) throw new ApiError(401, "admin token required");
+async function requireAdmin(req: Request, env: Env): Promise<void> {
+	const token = bearer(req);
+	if (!env.ADMIN_TOKEN_SHA256 || !token || (await sha256Hex(token)) !== env.ADMIN_TOKEN_SHA256.toLowerCase()) throw new ApiError(401, "admin token required");
 }
 
 function requireTarget(t: Target): Target {
