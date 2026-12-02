@@ -14,7 +14,6 @@ export interface RouterHost {
 	assets(req: Request): Promise<Response>;
 	/** Opens a terminal WebSocket to the named machine (each runtime upgrades its own way). */
 	terminal(machine: string, req: Request, trace: string): Promise<Response>;
-	mcp?(svc: Service, req: Request): Promise<Response>;
 	adminSweep?(ids: string[], dryRun: boolean, trace: string, log: Logger): Promise<unknown>;
 }
 
@@ -75,8 +74,8 @@ async function route(host: RouterHost, req: Request, trace: string, log: Logger)
 
 	if (parts[0] === "mcp") {
 		const { project, grant } = await authenticate(host, req, log);
-		if (!host.mcp) throw new ApiError(404, "MCP is not served here");
-		return host.mcp(new Service(host.dir, project, trace, log.child({ project }), grant), req);
+		const { mcpHandler } = await import("./mcp.ts");
+		return mcpHandler(new Service(host.dir, project, trace, log.child({ project }), grant), req);
 	}
 
 	if (parts[0] !== "v1") return host.assets(req);

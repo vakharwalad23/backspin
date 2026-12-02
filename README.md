@@ -39,6 +39,30 @@ Open http://localhost:8787, paste the key, press New. Deploy with
 `pnpm --filter @backspin/worker deploy` (Workers Paid; the Worker is
 `backspin-dev`).
 
+## Self-hosting on Node
+
+The same engine runs on a plain machine with Node 24 (`packages/node`): one
+process serves the API, the web UI, terminals and MCP, and each awake
+machine runs in its own worker thread (the JIT is on there, so guests run
+about twice as fast as in workerd).
+
+```sh
+pnpm install && pnpm --filter @backspin/web build
+TOKEN=$(openssl rand -hex 24); echo "admin token: $TOKEN"
+ADMIN_TOKEN_SHA256=$(printf %s "$TOKEN" | shasum -a 256 | cut -d' ' -f1) \
+  BACKSPIN_DATA=./data PORT=9090 pnpm --filter @backspin/node start
+curl -X POST -H "authorization: Bearer $TOKEN" localhost:9090/v1/projects
+```
+
+State lives under `BACKSPIN_DATA`: one SQLite file per machine and per
+project, the shared packs and share records as files, and the Alpine image
+(downloaded once and checked against its hash). `BACKSPIN_GUEST_NET` is
+`public` (the internet, but no private or loopback addresses; the default),
+`all`, or `none`. Machines whose alarm was pending when the server stopped
+resume when it starts again. Not yet on Node: the admin object sweep
+(Cloudflare-only) and S3 as the shared tier (a `PackStore` over S3 is the
+next adapter).
+
 ## API
 
 Every call takes `Authorization: Bearer <key>`. Full routes and shapes are

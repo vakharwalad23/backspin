@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
-import { asApiError, type Service, type Target } from "@backspin/engine/service";
+import { asApiError, type Service, type Target } from "./service.ts";
 
 const machine = z.string().describe("machine id (m + 12 hex)");
 const moment = {

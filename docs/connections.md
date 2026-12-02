@@ -131,6 +131,26 @@ checkpoint, created_ms, expires_ms)`.
 | `transfers/<machine>.json` | branch/fork init | cron GC | the WireManifest being hydrated |
 | `transfers/<helper>.json` | diff | cron GC | `{ id, a, b, expiresMs }` |
 
+## Node host
+
+The router is the same; `RouterHost` and `Directory` are implemented over
+local state:
+
+| Piece | Where |
+| --- | --- |
+| machine database | `<data>/machines/<name with / as ~>.sqlite` (node:sqlite, WAL), plus `host_alarm (at)` |
+| project database | `<data>/projects/<project>.sqlite`, created on its first write |
+| packs | `<data>/packs/<hash>` (`fsPackStore`) |
+| records | `<data>/records/shares/*.json`, `<data>/records/transfers/*.json` |
+| image | `<data>/images/<sha256>.erofs`, downloaded from the unkernel release |
+
+Main thread <-> machine thread (`packages/node/src/protocol.ts`): `call`
+(an engine method and its arguments) answered by `result`; `http` (method,
+headers, body bytes) answered by `http-result`; `term-open`, `term-in`,
+`term-close` and `term-out`, `term-closed` for terminals; `reset` from the
+thread asks the server to terminate it. Rate limits are in-memory windows
+in the server process.
+
 ## Durable Object <-> guest (unkernel)
 
 - Disks: kwblk. `wda` = image (`ImageDisk`, read-only), `wdb` = data disk

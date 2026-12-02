@@ -21,6 +21,7 @@ Start with [README.md](README.md) for usage, then `docs/`:
 | `packages/core` | runtime-agnostic engine: chunking, manifests, checkpoint, restore, GC, retention, storage interfaces; Node (`src/node`) and Durable Object (`src/cloudflare`) storage adapters |
 | `packages/engine` | the machine engine (boot, restore, checkpoint, exec, jobs, diff, terminal, ticks), the service layer and REST router, the project store; runtime-neutral behind `MachineHost`, `Directory` and `RouterHost` |
 | `packages/worker` | the Cloudflare adapters: Worker entry, Machine and Project Durable Objects over the engine, R2, `cloudflare:sockets` network, MCP endpoint, admin sweep, `scripts/e2e.ts` |
+| `packages/node` | the Node host: HTTP and WebSocket server over the engine router, one worker thread per machine (`src/thread.ts`), files and node:sqlite for state |
 | `packages/cli` | `backspin` CLI (Node 24, no dependencies; `src/cli.ts` commands, `src/bin.ts` entry) |
 | `packages/web` | web UI (plain TypeScript + xterm, bundled by esbuild into `dist/`, served as Worker assets) |
 | `patches/` | the pnpm patch to the published unkernel SDK (docs/tech-stack.md lists each change) |
@@ -37,6 +38,7 @@ pnpm --filter @backspin/worker dev  # builds the web UI, then wrangler dev on :8
 pnpm --filter @backspin/worker deploy   # backspin-dev (needs images/upload-alpine.sh --remote once)
 BACKSPIN_URL=... BACKSPIN_KEY=... node packages/worker/scripts/e2e.ts [test...]   # end-to-end checks and measurements
 pnpm --filter backspin build && node packages/cli/dist/bin.js --help   # the CLI
+ADMIN_TOKEN_SHA256=... pnpm --filter @backspin/node start   # self-hosted on Node, :9090 (README, Self-hosting)
 BACKSPIN_URL=... BACKSPIN_KEY=... node packages/web/scripts/smoke.ts   # web UI in headless Chrome (CHROME=path)
 ```
 

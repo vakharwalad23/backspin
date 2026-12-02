@@ -20,7 +20,8 @@ Versions as pinned in the lockfile on 2026-12-01.
 | @modelcontextprotocol/server | 2.4.0 (exact peer of agents) | MCP server and tool registration | `/mcp` |
 | zod | 4.x | MCP tool input schemas (Standard Schema) | `/mcp` |
 | @xterm/xterm, @xterm/addon-fit | 6.0.0, 0.11.0 | browser terminal | web UI terminal |
-| esbuild | 0.28.x | bundles the two web pages, no framework | web build |
+| esbuild | 0.28.x | bundles the two web pages, no framework; bundles the Node host's server and thread | web and Node host builds |
+| ws | 8.x | WebSocket server for terminals on the Node host (Node has a client but no server) | Node host terminals |
 | puppeteer-core | 24.x (dev) | drives a locally installed Chrome for the UI smoke script; no bundled browser | `packages/web/scripts/smoke.ts` only |
 
 ## The unkernel patch

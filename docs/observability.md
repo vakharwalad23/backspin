@@ -20,6 +20,9 @@ Fields on every line:
 Never logged: API keys, share secrets (only the first 6 chars of a share
 id), command lines, stdin/stdout, terminal bytes, file contents.
 
+On the Node host the same JSON lines go to the server's stdout (machine
+threads share it); `server.listening` and `request.crash` are its own.
+
 ## Trace ids
 
 The Worker takes `x-trace-id` from the request (or makes one), returns it

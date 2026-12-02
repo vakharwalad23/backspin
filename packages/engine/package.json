@@ -13,7 +13,9 @@
   "dependencies": {
     "@backspin/core": "workspace:*",
     "unkernel": "0.3.0-261130-3ef745b",
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "agents": "0.34.1",
+    "@modelcontextprotocol/server": "2.4.0"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

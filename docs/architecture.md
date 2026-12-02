@@ -28,6 +28,19 @@ network, alarms, wiping and resetting the machine's process),
 Worker is one set of adapters (Durable Objects, R2, `cloudflare:sockets`);
 a Node host is another.
 
+**The Node host** (`packages/node`) serves the same router from
+`node:http` and terminals from `ws`. Each awake machine runs a
+`MachineEngine` in its own worker thread (unkernel runs one kernel per
+thread, and terminating the thread is how a reset frees a stopped kernel,
+as `ctx.abort()` does on Cloudflare); the main thread talks to it over a
+message port (calls, HTTP for the port proxy, terminal frames). State is
+files: a node:sqlite database per machine and per project, packs and
+records under the data directory. Alarms are stored in each machine's
+database and a timer in its thread; at startup the server wakes the
+machines that had one pending. The JIT is on, since Node compiles wasm at
+run time; Node 24 needs `--experimental-wasm-jspi`, which the server sets
+before starting any thread.
+
 `packages/core` holds everything below that does not depend on any runtime:
 chunking, manifests, the SQLite schema, the chunked disk, checkpoint
 capture and restore, retention and GC. It talks to storage through a

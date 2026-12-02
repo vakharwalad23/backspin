@@ -21,7 +21,6 @@ function routerHost(env: Env): RouterHost {
 			fwd.headers.set("x-trace-id", trace);
 			return env.MACHINE.get(env.MACHINE.idFromName(machine)).fetch(fwd);
 		},
-		mcp: async (svc, req) => (await import("./mcp.ts")).mcpHandler(svc, req),
 		adminSweep: (ids, dryRun, trace, log) => sweepObjects(env, trace, log, ids, dryRun),
 	};
 }
