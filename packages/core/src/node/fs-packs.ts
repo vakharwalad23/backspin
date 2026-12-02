@@ -8,7 +8,8 @@ export function fsPackStore(root: string): PackStore {
 	return {
 		async put(key, data) {
 			await mkdir(dirname(path(key)), { recursive: true });
-			const tmp = `${path(key)}.${process.pid}.tmp`;
+			// Unique per write: machine threads share one pid and may publish the same pack at once.
+			const tmp = `${path(key)}.${crypto.randomUUID()}.tmp`;
 			await writeFile(tmp, data);
 			await rename(tmp, path(key));
 		},

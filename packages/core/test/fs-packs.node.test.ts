@@ -27,6 +27,15 @@ describe("node adapters", () => {
 		expect(await s.get(a)).toBeNull();
 	});
 
+	it("filesystem pack store takes the same pack from concurrent writers", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "backspin-"));
+		dirs.push(dir);
+		const s = fsPackStore(dir);
+		const key = `packs/${"ef".padEnd(32, "2")}`;
+		await Promise.all(Array.from({ length: 4 }, () => s.put(key, new Uint8Array(1 << 20).fill(9))));
+		expect((await s.get(key))?.byteLength).toBe(1 << 20);
+	});
+
 	it("sqlite file keeps state across opens", async () => {
 		const dir = await mkdtemp(join(tmpdir(), "backspin-"));
 		dirs.push(dir);
