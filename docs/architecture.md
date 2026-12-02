@@ -96,7 +96,14 @@ boots the base shell with three read-only disks (image, A, B), mounts
 both data disks with `noload`, builds read-only overlays of each upper
 layer over the image, and compares only the paths either upper layer
 names (`cmp` for files present in both). Output: added, removed, changed
-paths, plus how many disk chunks differ. The helper wipes itself after.
+paths, plus how many disk chunks differ. The helper wipes itself after,
+and an alarm wipes it after 10 minutes if the Worker died mid-diff.
+
+Objects create their SQLite tables on their first write, never in the
+constructor, so a request that names a machine, fork or project that was
+never created leaves no storage behind. Records read back from SQLite
+(machine config, jobs) and R2 (shares, transfers) are validated with zod;
+the hourly sweep skips a run rather than guess at a damaged record.
 
 **Share.** Pin the checkpoint, publish its chunks, write
 `shares/<id>.json` (the manifest, project, expiry) and list it in the
@@ -140,7 +147,12 @@ checkpoint's disk and takes a fresh `boot` checkpoint, so it is not retried.
 50, one per hour for 24 h, one per day for 30 days, plus pinned (shared,
 branch points, imported) and the head; delete the other manifests, then
 every chunk no remaining manifest or the live disk map references (a
-pending restore target is protected like the head). The
+pending restore target is protected like the head). Pins are reference
+counted in a `pins` table: a share pins its checkpoint as `share:<id>`, a
+branch as `branch:<machine>`, a diff as `diff:<helper>` and an imported
+checkpoint as `origin`; revoking or expiring the share, deleting the
+branch, finishing the diff or finishing hydration removes exactly that
+pin. A manual checkpoint with a label stays pinned. The
 hourly cron sweeps `packs/` in R2: live = packs named by unexpired shares
 and open transfers; others older than 1 h are deleted. A source that finds
 its recorded pack gone republishes those chunks.

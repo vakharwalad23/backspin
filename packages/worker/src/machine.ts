@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { z } from "zod";
 import { captureCheckpoint, restorableSnapshot, type LiveSnapshot } from "@backspin/core/checkpoint";
 import { ChunkSource, publishChunks } from "@backspin/core/chunks";
 import { churnBySize, pageFingerprints } from "@backspin/core/churn";
@@ -10,6 +11,7 @@ import { createLogger, type Logger } from "@backspin/core/log";
 import { MachineStore } from "@backspin/core/machine-store";
 import { ZERO_HASH, fromWire, manifestHashes, toWire, wireLocations, type CheckpointReason, type Manifest, type ManifestSummary, type WireManifest } from "@backspin/core/manifest";
 import { DEFAULT_RETENTION } from "@backspin/core/retention";
+import type { Sql } from "@backspin/core/storage";
 import type { Env } from "./env.ts";
 import { IMAGE, ImageDisk, distroBytes } from "./image.ts";
 import { DEFAULT_MEMORY_MIB, DISK_CHUNK, MEMORY_CHUNK, asKernelRestore, dataDiskTemplate, startKernel, type Vm } from "./kernel.ts";
@@ -20,20 +22,24 @@ import { attachTerminal } from "./terminal.ts";
 
 export type MachineKind = "machine" | "fork" | "helper";
 
-export interface MachineConfig {
-	id: string;
-	project: string;
-	name: string;
-	kind: MachineKind;
-	memoryMiB: number;
-	createdMs: number;
+const MachineConfigSchema = z.object({
+	id: z.string().regex(/^[mf][0-9a-f]{12,24}$/),
+	project: z.string().regex(/^p[0-9a-f]{12}$/),
+	name: z.string().max(64),
+	kind: z.enum(["machine", "fork", "helper"]),
+	memoryMiB: z.number().int().min(48).max(96),
+	createdMs: z.number(),
 	/** Deleted at this time (forks and helpers). */
-	expiresMs: number | null;
+	expiresMs: z.number().nullable(),
 	/** Periodic checkpoints while active: the most guest work an eviction can lose. */
-	checkpointIntervalMs: number;
+	checkpointIntervalMs: z.number().int().positive(),
 	/** No activity for this long: checkpoint and sleep. */
-	idleMs: number;
-}
+	idleMs: z.number().int().positive(),
+});
+
+export type MachineConfig = z.infer<typeof MachineConfigSchema>;
+
+const JobsSchema = z.array(z.object({ id: z.string(), startedMs: z.number(), done: z.boolean(), exitCode: z.number().nullable() }));
 
 export interface MachineInfo {
 	id: string;
@@ -68,12 +74,7 @@ export interface ExecResponse {
 	ms: number;
 }
 
-export interface JobInfo {
-	id: string;
-	startedMs: number;
-	done: boolean;
-	exitCode: number | null;
-}
+export type JobInfo = z.infer<typeof JobsSchema>[number];
 
 export interface DiffEntry {
 	path: string;
@@ -81,6 +82,8 @@ export interface DiffEntry {
 }
 
 const TICK_MS = 10_000;
+/** A diff helper wipes itself after this even if the Worker that started it died. */
+export const HELPER_TTL_MS = 10 * 60_000;
 const GC_EVERY_MS = 3_600_000;
 const PROMPT_DEBOUNCE_MS = 5_000;
 const EXEC_TIMEOUT_MS = 300_000;
@@ -107,11 +110,12 @@ function shellQuote(s: string): string {
  * restarted object resumes from its latest checkpoint.
  */
 export class Machine extends DurableObject<Env> {
-	private readonly store: MachineStore;
+	private readonly sql: Sql;
+	private storeCache: MachineStore | null = null;
+	private chunksCache: ChunkSource | null = null;
 	private readonly queue = new OpQueue();
 	private vm: Vm | null = null;
 	private disk: ChunkedDisk | null = null;
-	private chunks: ChunkSource;
 	private booting: Promise<void> | null = null;
 	private lastActivityMs = Date.now();
 	private lastCheckpointMs = 0;
@@ -123,19 +127,35 @@ export class Machine extends DurableObject<Env> {
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
-		this.store = new MachineStore(durableSql(ctx.storage));
-		this.chunks = new ChunkSource(this.store, r2PackStore(env.BLOBS));
+		this.sql = durableSql(ctx.storage);
+	}
+
+	/** Created on first use: a request for an object that was never created must not create storage. */
+	private get store(): MachineStore {
+		return (this.storeCache ??= new MachineStore(this.sql));
+	}
+
+	private get chunks(): ChunkSource {
+		return (this.chunksCache ??= new ChunkSource(this.store, r2PackStore(this.env.BLOBS)));
+	}
+
+	private exists(): boolean {
+		return this.storeCache !== null || MachineStore.exists(this.sql);
+	}
+
+	private configOrNull(): MachineConfig | null {
+		const raw = this.exists() ? this.store.getMeta("config") : null;
+		return raw ? MachineConfigSchema.parse(JSON.parse(raw)) : null;
 	}
 
 	private config(): MachineConfig {
-		const raw = this.store.getMeta("config");
-		if (!raw) throw new MachineError(404, "no such machine");
-		return JSON.parse(raw) as MachineConfig;
+		const cfg = this.configOrNull();
+		if (!cfg) throw new MachineError(404, "no such machine");
+		return cfg;
 	}
 
 	private logger(trace: string): Logger {
-		const raw = this.store.getMeta("config");
-		const cfg = raw ? (JSON.parse(raw) as MachineConfig) : null;
+		const cfg = this.configOrNull();
 		return createLogger({ trace, machine: cfg?.id, project: cfg?.project });
 	}
 
@@ -145,13 +165,15 @@ export class Machine extends DurableObject<Env> {
 
 	/** Creates the machine; `from` makes it a branch or fork of another machine's checkpoint. */
 	async init(trace: string, cfg: MachineConfig, from?: WireManifest): Promise<MachineInfo> {
-		if (this.store.getMeta("config")) throw new MachineError(409, "machine exists");
+		cfg = MachineConfigSchema.parse(cfg);
+		if (this.configOrNull()) throw new MachineError(409, "machine exists");
 		const log = createLogger({ trace, machine: cfg.id, project: cfg.project });
 		this.store.setMeta("config", JSON.stringify(cfg));
 		this.store.setMeta("state", "running");
 		if (from) {
 			const m = fromWire(from);
-			this.store.putManifest({ ...m, pinned: true });
+			this.store.putManifest({ ...m, pinned: false });
+			this.store.addPin(m.id, "origin");
 			this.store.putRemote(wireLocations(from));
 			this.store.setMeta("restore_target", m.id);
 			this.store.setMeta("hydrate", m.id);
@@ -370,6 +392,7 @@ export class Machine extends DurableObject<Env> {
 
 	/** Resolves a checkpoint id, or the newest checkpoint at or before a time. */
 	resolve(_trace: string, target: { checkpoint?: string; atMs?: number }): ManifestSummary {
+		this.config();
 		const m = target.checkpoint
 			? this.store.listManifests().find((x) => x.id === target.checkpoint)
 			: target.atMs !== undefined ? this.store.manifestAtOrBefore(target.atMs) : undefined;
@@ -409,14 +432,16 @@ export class Machine extends DurableObject<Env> {
 	}
 
 	/** Publishes a checkpoint's chunks to the shared tier and returns its manifest. */
-	async exportCheckpoint(trace: string, id: string, opts: { pin?: boolean; diskOnly?: boolean } = {}): Promise<WireManifest> {
+	/** `pinRef` keeps the checkpoint past retention until unpin(pinRef): "share:<id>", "branch:<machine>", "diff:<helper>". */
+	async exportCheckpoint(trace: string, id: string, opts: { pinRef?: string; diskOnly?: boolean } = {}): Promise<WireManifest> {
+		this.config();
 		const m = this.store.getManifest(id);
 		if (!m) throw new MachineError(404, "no such checkpoint");
 		// Pinned before the slow publish, so an hourly GC meanwhile cannot drop it.
-		if (opts.pin) this.store.setPinned(id, true);
+		if (opts.pinRef) this.store.addPin(id, opts.pinRef);
 		const hashes = opts.diskOnly ? manifestHashes({ memory: { ...m.memory, hashes: [] }, disk: m.disk }) : manifestHashes(m);
 		const { locations, packsWritten } = await publishChunks(this.store, r2PackStore(this.env.BLOBS), hashes);
-		this.logger(trace).child({ checkpoint: id }).log("checkpoint.export", { chunks: hashes.size, packsWritten, pin: !!opts.pin });
+		this.logger(trace).child({ checkpoint: id }).log("checkpoint.export", { chunks: hashes.size, packsWritten, pin: opts.pinRef?.split(":")[0] ?? null });
 		return toWire(opts.diskOnly ? { ...m, memory: { ...m.memory, hashes: [] } } : m, locations);
 	}
 
@@ -460,7 +485,7 @@ export class Machine extends DurableObject<Env> {
 	}
 
 	private jobs(): JobInfo[] {
-		return JSON.parse(this.store.getMeta("jobs") ?? "[]") as JobInfo[];
+		return JobsSchema.parse(JSON.parse(this.store.getMeta("jobs") ?? "[]"));
 	}
 
 	async job(trace: string, id: string): Promise<JobInfo & { log: string }> {
@@ -495,6 +520,9 @@ export class Machine extends DurableObject<Env> {
 	async diffDisks(trace: string, a: WireManifest, b: WireManifest): Promise<{ entries: DiffEntry[]; chunksChanged: number }> {
 		const log = this.logger(trace);
 		const ma = fromWire(a), mb = fromWire(b);
+		const expires = Date.now() + HELPER_TTL_MS;
+		this.store.setMeta("helper_expires", String(expires));
+		await this.ctx.storage.setAlarm(expires);
 		this.store.putRemote(wireLocations(a));
 		this.store.putRemote(wireLocations(b));
 		const tpl = await dataDiskTemplate();
@@ -549,6 +577,12 @@ export class Machine extends DurableObject<Env> {
 		}
 	}
 
+	async unpin(trace: string, ref: string): Promise<void> {
+		if (!this.configOrNull()) return;
+		this.store.removePins(ref);
+		this.logger(trace).log("checkpoint.unpin", { ref: ref.split(":")[0] ?? "" });
+	}
+
 	async destroy(trace: string): Promise<void> {
 		const cfg = this.config();
 		this.logger(trace).log("machine.delete", { kind: cfg.kind });
@@ -587,9 +621,13 @@ export class Machine extends DurableObject<Env> {
 
 	override async alarm(info?: AlarmInvocationInfo): Promise<void> {
 		const trace = `alarm-${Date.now().toString(36)}`;
-		const raw = this.store.getMeta("config");
-		if (!raw) return;
-		const cfg = JSON.parse(raw) as MachineConfig;
+		if (!this.exists()) return;
+		const cfg = this.configOrNull();
+		if (!cfg) {
+			const helperExpires = Number(this.store.getMeta("helper_expires") ?? "0");
+			if (helperExpires && Date.now() >= helperExpires) await this.wipe(trace);
+			return;
+		}
 		const log = this.logger(trace);
 		const now = Date.now();
 		if (cfg.expiresMs && now >= cfg.expiresMs) {
@@ -641,6 +679,7 @@ export class Machine extends DurableObject<Env> {
 			if (missing.length <= 256) {
 				this.store.setMeta("hydrate", "");
 				await this.env.BLOBS.delete(`transfers/${this.config().id}.json`);
+				this.store.removePins("origin");
 				this.logger(trace).log("machine.hydrated", { checkpoint: id });
 			}
 		} finally {

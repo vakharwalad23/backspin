@@ -1,12 +1,16 @@
 import type { Logger } from "@backspin/core/log";
 import type { ManifestSummary, WireManifest } from "@backspin/core/manifest";
 import type { Env } from "./env.ts";
-import { DEFAULT_MACHINE, type DiffEntry, type ExecRequest, type ExecResponse, type JobInfo, type MachineConfig, type MachineInfo } from "./machine.ts";
+import { DEFAULT_MACHINE, HELPER_TTL_MS, type DiffEntry, type ExecRequest, type ExecResponse, type JobInfo, type MachineConfig, type MachineInfo } from "./machine.ts";
 import { randomId, type MachineEntry, type ShareEntry } from "./project.ts";
+import { ShareRecordSchema, type ShareRecord } from "./records.ts";
 
 const FORK_TTL_MS = 30 * 60_000;
 const MIN_FORK_TTL_MS = 60_000;
-const HELPER_TTL_MS = 10 * 60_000;
+
+function newMachineId(): string {
+	return `m${randomId(6)}`;
+}
 
 export class ApiError extends Error {
 	constructor(readonly status: number, message: string) {
@@ -28,10 +32,6 @@ export interface Target {
 	atMs?: number;
 }
 
-export interface ShareRecord extends ShareEntry {
-	project: string;
-	manifest: WireManifest;
-}
 
 /** Everything the REST API and the MCP tools do, for one authenticated project. */
 export class Service {
@@ -56,7 +56,7 @@ export class Service {
 	}
 
 	/** RPC typing turns the disk map's tuples into plain arrays; the shape is unchanged. */
-	private async exported(id: string, checkpoint: string, opts: { pin?: boolean; diskOnly?: boolean }): Promise<WireManifest> {
+	private async exported(id: string, checkpoint: string, opts: { pinRef?: string; diskOnly?: boolean }): Promise<WireManifest> {
 		return (await this.call(() => this.machine(id).exportCheckpoint(this.trace, checkpoint, opts))) as unknown as WireManifest;
 	}
 
@@ -68,8 +68,8 @@ export class Service {
 		}
 	}
 
-	async createMachine(opts: { name?: string; memoryMiB?: number; from?: { machine: string; manifest: WireManifest } } = {}): Promise<MachineInfo> {
-		const id = `m${randomId(6)}`;
+	async createMachine(opts: { id?: string; name?: string; memoryMiB?: number; from?: { machine: string; manifest: WireManifest } } = {}): Promise<MachineInfo> {
+		const id = opts.id ?? newMachineId();
 		const memoryMiB = opts.memoryMiB ?? DEFAULT_MACHINE.memoryMiB;
 		// The kernel needs 46 MiB for its initrd at boot.
 		if (!Number.isInteger(memoryMiB) || memoryMiB < 48 || memoryMiB > 96) throw new ApiError(400, "memoryMiB must be 48-96");
@@ -99,8 +99,11 @@ export class Service {
 
 	async deleteMachine(id: string): Promise<void> {
 		const m = await this.owned(id);
+		const entry = await this.projectStub().getMachine(id);
 		await m.destroy(this.trace).catch(() => {});
 		await this.projectStub().removeMachine(id);
+		// The branch point on the parent was pinned for this machine only.
+		if (entry?.parentMachine) await this.machine(entry.parentMachine).unpin(this.trace, `branch:${id}`).catch(() => {});
 	}
 
 	async exec(id: string, req: ExecRequest): Promise<ExecResponse> {
@@ -160,8 +163,9 @@ export class Service {
 	/** A new machine from a checkpoint or moment (default: now); the original keeps running. */
 	async branch(id: string, target: Target, name?: string): Promise<MachineInfo> {
 		const cp = await this.resolveOrCheckpoint(id, target, "branch point");
-		const manifest = await this.exported(id, cp.id, { pin: true });
-		const info = await this.createMachine({ name: name ?? `${id}-branch`, from: { machine: id, manifest } });
+		const branchId = newMachineId();
+		const manifest = await this.exported(id, cp.id, { pinRef: `branch:${branchId}` });
+		const info = await this.createMachine({ id: branchId, name: name ?? `${id}-branch`, from: { machine: id, manifest } });
 		this.log.log("machine.branch", { machine: id, checkpoint: cp.id, branch: info.id });
 		return info;
 	}
@@ -170,8 +174,9 @@ export class Service {
 	async diff(id: string, from: Target, to: Target): Promise<{ from: string; to: string; entries: DiffEntry[]; chunksChanged: number }> {
 		const a = await this.resolveOrCheckpoint(id, from, "diff");
 		const b = await this.resolveOrCheckpoint(id, to, "diff");
-		const [ma, mb] = await Promise.all([this.exported(id, a.id, { diskOnly: true }), this.exported(id, b.id, { diskOnly: true })]);
 		const helperId = `h${randomId(8)}`;
+		const pinRef = `diff:${helperId}`;
+		const [ma, mb] = await Promise.all([this.exported(id, a.id, { diskOnly: true, pinRef }), this.exported(id, b.id, { diskOnly: true, pinRef })]);
 		const helper = this.env.MACHINE.get(this.env.MACHINE.idFromName(`helper/${helperId}`));
 		await this.env.BLOBS.put(`transfers/${helperId}.json`, JSON.stringify({ id: helperId, a: ma, b: mb, expiresMs: Date.now() + HELPER_TTL_MS }));
 		try {
@@ -180,14 +185,16 @@ export class Service {
 		} finally {
 			await this.env.BLOBS.delete(`transfers/${helperId}.json`);
 			await helper.wipe(this.trace).catch(() => {});
+			await this.machine(id).unpin(this.trace, pinRef).catch(() => {});
 		}
 	}
 
 	/** Pins a moment and publishes it; anyone with the link gets their own short-lived fork. */
 	async share(id: string, target: Target, ttlMs: number | null): Promise<ShareEntry> {
 		const cp = await this.resolveOrCheckpoint(id, target, "shared");
-		const manifest = await this.exported(id, cp.id, { pin: true });
-		const entry: ShareEntry = { id: randomId(16), machine: id, checkpoint: cp.id, createdMs: Date.now(), expiresMs: ttlMs ? Date.now() + ttlMs : null };
+		const shareId = randomId(16);
+		const manifest = await this.exported(id, cp.id, { pinRef: `share:${shareId}` });
+		const entry: ShareEntry = { id: shareId, machine: id, checkpoint: cp.id, createdMs: Date.now(), expiresMs: ttlMs ? Date.now() + ttlMs : null };
 		const record: ShareRecord = { ...entry, project: this.project, manifest };
 		await this.env.BLOBS.put(`shares/${entry.id}.json`, JSON.stringify(record));
 		await this.projectStub().addShare(entry);
@@ -200,9 +207,11 @@ export class Service {
 	}
 
 	async revokeShare(shareId: string): Promise<void> {
-		if (!/^[0-9a-f]{32}$/.test(shareId) || !(await this.projectStub().hasShare(shareId))) throw new ApiError(404, "no such share");
+		const entry = /^[0-9a-f]{32}$/.test(shareId) ? await this.projectStub().getShare(shareId) : null;
+		if (!entry) throw new ApiError(404, "no such share");
 		await this.env.BLOBS.delete(`shares/${shareId}.json`);
 		await this.projectStub().removeShare(shareId);
+		await this.machine(entry.machine).unpin(this.trace, `share:${shareId}`).catch(() => {});
 		this.log.log("share.revoke", { share: shareId.slice(0, 6) });
 	}
 
@@ -254,7 +263,9 @@ export async function readShare(env: Env, shareId: string): Promise<ShareRecord>
 	if (!/^[0-9a-f]{32}$/.test(shareId)) throw new ApiError(404, "no such share");
 	const o = await env.BLOBS.get(`shares/${shareId}.json`);
 	if (!o) throw new ApiError(404, "no such share");
-	const record = (await o.json()) as ShareRecord;
+	const parsed = ShareRecordSchema.safeParse(await o.json());
+	if (!parsed.success) throw new ApiError(500, "share record is damaged");
+	const record = parsed.data;
 	if (record.expiresMs && Date.now() > record.expiresMs) throw new ApiError(410, "share expired");
 	return record;
 }

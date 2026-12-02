@@ -61,13 +61,14 @@ trace id first.
 
 - Project DO, named by project id: `createKey`, `verifyKey(secret)` (compares
   SHA-256 hashes), `addMachine`, `removeMachine`, `hasMachine`,
-  `listMachines`, `addShare`, `hasShare`, `listShares`, `removeShare`.
+  `getMachine`, `listMachines`, `addShare`, `getShare`, `listShares`,
+  `removeShare`. Tables are created by the first write.
 - Machine DO, named `<project>/<machine>` (a key for one project cannot name
   another's machine), `share/<share>/<fork>` for forks, `helper/<id>` for
   diff helpers: `init(cfg, fromManifest?)`, `info`, `wake`, `exec`,
   `checkpoint`, `timeline`, `resolve`, `rewind(checkpoint)` (resets the
   object once the target is durable, so the call itself fails), `restart`,
-  `exportCheckpoint(id, {pin, diskOnly})`, `startJob`, `job`, `runGc`,
+  `exportCheckpoint(id, {pinRef, diskOnly})`, `unpin(ref)`, `startJob`, `job`, `runGc`,
   `diffDisks(a, b)`, `destroy`, `wipe`; `fetch` for the
   terminal WebSocket (with `x-trace-id`).
 
@@ -94,6 +95,8 @@ Uint8Arrays as `{"$u8": base64}`. `fromWire` validates hashes and indices.
                hydrate, jobs, gen, disk_gen, mono0
     remote     (hash PK, pack, off, len): where a chunk sits in R2 (published
                by this machine, or imported with a branch's manifest)
+    pins       (checkpoint, ref) PK both: who still needs a checkpoint
+               (share:<id>, branch:<machine>, diff:<helper>, origin)
 
 The all-zero hash means "zeros": never stored. A disk index with no entry
 reads from the template.

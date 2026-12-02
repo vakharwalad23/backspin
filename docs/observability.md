@@ -58,6 +58,8 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `net.error` | Machine | a guest TCP connection could not open (port only, no host) |
 | `machine.exited` | Machine | the kernel ended (kernel panic, wasm trap) |
 | `gc.run`, `gc.shared` | Machine, cron | manifests and chunks deleted |
+| `gc.shared_skipped` | cron | a share or transfer record failed validation; nothing was swept this run |
+| `checkpoint.unpin` | Machine | a share, branch or diff released its pin (`ref` kind only) |
 
 ## Where to look
 

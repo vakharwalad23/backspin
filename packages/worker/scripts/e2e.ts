@@ -163,7 +163,7 @@ const tests: Record<string, () => Promise<void>> = {
 	async branch() {
 		const m = await create("e2e-branch");
 		await exec(m.id, "echo base > /root/shared.txt");
-		const cp = await checkpoint(m.id, "branch point");
+		const cp = await checkpoint(m.id);
 		const [b, branchMs] = await timed(() => api<Info>("POST", `/v1/machines/${m.id}/branch`, { checkpoint: cp.id, name: "e2e-branch-b" }));
 		await exec(b.id, "echo branch > /root/only-branch.txt; echo changed-in-branch >> /root/shared.txt");
 		await exec(m.id, "echo orig > /root/only-orig.txt");
@@ -174,6 +174,8 @@ const tests: Record<string, () => Promise<void>> = {
 			&& oo.stdout.includes("only-orig.txt") && !oo.stdout.includes("only-branch.txt") && !oo.stdout.includes("changed-in-branch"));
 		report.branch = { branchMs };
 		await api("DELETE", `/v1/machines/${b.id}`);
+		const point = (await api<Array<Checkpoint & { pinned: boolean }>>("GET", `/v1/machines/${m.id}/checkpoints`)).find((c) => c.id === cp.id);
+		check("deleting a branch releases its pin on the parent", point?.pinned === false);
 		await api("DELETE", `/v1/machines/${m.id}`);
 	},
 
@@ -194,7 +196,7 @@ const tests: Record<string, () => Promise<void>> = {
 	async share() {
 		const m = await create("e2e-share");
 		await exec(m.id, "echo shared-moment > /root/moment.txt");
-		const cp = await checkpoint(m.id, "to share");
+		const cp = await checkpoint(m.id);
 		const s = await api<{ id: string; url: string }>("POST", `/v1/machines/${m.id}/shares`, { checkpoint: cp.id });
 		const page = await fetch(s.url);
 		check("share link opens a page", page.status === 200 && (await page.text()).includes("share.js"));
@@ -207,7 +209,10 @@ const tests: Record<string, () => Promise<void>> = {
 		const after = await terminal(`/s/${s.id}/forks/${f.fork}/terminal`, "echo still-here\n", /still-here/, ["backspin"]).then(() => "alive", (e: unknown) => String(e));
 		check("fork is deleted after its TTL", after !== "alive", after.slice(0, 120));
 		report.share = { forkOpenMs: forkMs };
+		const pinnedWhileShared = (await api<Array<Checkpoint & { pinned: boolean }>>("GET", `/v1/machines/${m.id}/checkpoints`)).find((c) => c.id === cp.id)?.pinned;
 		await api("DELETE", `/v1/shares/${s.id}`);
+		const pinnedAfter = (await api<Array<Checkpoint & { pinned: boolean }>>("GET", `/v1/machines/${m.id}/checkpoints`)).find((c) => c.id === cp.id)?.pinned;
+		check("revoking a share releases its pin", pinnedWhileShared === true && pinnedAfter === false, `${pinnedWhileShared} -> ${pinnedAfter}`);
 		await api("DELETE", `/v1/machines/${m.id}`);
 	},
 
