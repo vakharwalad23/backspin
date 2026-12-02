@@ -124,7 +124,8 @@ export class MachineThreads {
 	private readonly threads = new Map<string, MachineThread>();
 	private nextTerminal = 1;
 
-	constructor(private readonly dataDir: string, private readonly guestNet: GuestNet) {}
+	/** `maxForks`: share forks awake at once; each is a thread and a guest's memory, opened from a public link. */
+	constructor(private readonly dataDir: string, private readonly guestNet: GuestNet, private readonly maxForks: number) {}
 
 	private async thread(name: string): Promise<MachineThread> {
 		for (;;) {
@@ -141,13 +142,23 @@ export class MachineThreads {
 		return thread;
 	}
 
+	private awake(prefix: string): number {
+		let n = 0;
+		for (const [name, t] of this.threads) if (name.startsWith(prefix) && !t.closing) n++;
+		return n;
+	}
+
 	/** Wakes a machine's thread so its own alarm (persisted in its database) fires: after a server restart. */
 	resume(name: string): void {
 		void this.thread(name);
 	}
 
 	api(name: string): MachineApi {
-		const call = async (method: string, args: unknown[]) => (await this.thread(name)).request((id) => ({ kind: "call", id, method, args }));
+		const call = async (method: string, args: unknown[]) => {
+			if (method === "init" && name.startsWith("share/") && this.awake("share/") >= this.maxForks)
+				throw new Error(`[503] this server has ${this.maxForks} share forks open; try again later`);
+			return (await this.thread(name)).request((id) => ({ kind: "call", id, method, args }));
+		};
 		const methods: Record<string, unknown> = {};
 		for (const method of CALLS) methods[method] = (...args: unknown[]) => call(method, args);
 		methods.httpPort = async (trace: string, port: number, path: string, req: Request) => {

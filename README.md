@@ -60,7 +60,8 @@ project, the shared packs and share records as files, and the Alpine image
 `public` (the internet, but no private or loopback addresses; the default),
 `all`, or `none`. Machines whose alarm was pending when the server stopped
 resume when it starts again. Share-fork rate limits key on the TCP peer
-address; behind a reverse proxy they see the proxy. Not yet on Node: the admin object sweep
+address; behind a reverse proxy they see the proxy. At most
+`BACKSPIN_MAX_FORKS` (16) share forks are awake at once; more get 503. Not yet on Node: the admin object sweep
 (Cloudflare-only) and S3 as the shared tier (a `PackStore` over S3 is the
 next adapter).
 

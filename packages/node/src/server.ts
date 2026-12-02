@@ -24,12 +24,14 @@ const DATA = resolve(process.env.BACKSPIN_DATA ?? "data");
 const WEB = resolve(process.env.BACKSPIN_WEB ?? fileURLToPath(new URL("../../web/dist", import.meta.url)));
 const GUEST_NET = (process.env.BACKSPIN_GUEST_NET ?? "public") as GuestNet;
 if (!["public", "all", "none"].includes(GUEST_NET)) throw new Error("BACKSPIN_GUEST_NET must be public, all or none");
+const MAX_FORKS = Number(process.env.BACKSPIN_MAX_FORKS ?? 16);
+if (!Number.isInteger(MAX_FORKS) || MAX_FORKS < 0) throw new Error("BACKSPIN_MAX_FORKS must be a whole number");
 
 // unkernel needs JSPI; Node 24 keeps it behind a flag, which applies to the machine threads started after this.
 if (typeof (WebAssembly as { Suspending?: unknown }).Suspending !== "function") setFlagsFromString("--experimental-wasm-jspi");
 
 const log = createLogger({ trace: "server" });
-const threads = new MachineThreads(DATA, GUEST_NET);
+const threads = new MachineThreads(DATA, GUEST_NET, MAX_FORKS);
 
 const emptyProject = new ProjectStore(openSqlite(":memory:"));
 
