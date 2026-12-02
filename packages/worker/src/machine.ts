@@ -340,13 +340,14 @@ export class Machine extends DurableObject<Env> {
 	}
 
 	/** Checkpoints the running machine without stopping it. With `analyze`, also reports how many 4/16/64/256 KiB units changed since the previous analyzed checkpoint. */
-	async checkpoint(trace: string, reason: CheckpointReason = "manual", label: string | null = null, analyze = false): Promise<ManifestSummary & { churn?: Record<string, number> }> {
+	async checkpoint(trace: string, opts: { label?: string | null; analyze?: boolean; keep?: boolean } = {}): Promise<ManifestSummary & { churn?: Record<string, number> }> {
 		this.touch();
 		await this.ensureRunning(trace);
-		return this.checkpointNow(trace, reason, label, analyze);
+		return this.checkpointNow(trace, "manual", opts.label ?? null, opts.analyze ?? false, opts.keep ?? false);
 	}
 
-	private checkpointNow(trace: string, reason: CheckpointReason, label: string | null, analyze = false): Promise<ManifestSummary & { churn?: Record<string, number> }> {
+	/** `keep` pins the checkpoint past retention: a user labelled it. */
+	private checkpointNow(trace: string, reason: CheckpointReason, label: string | null, analyze = false, keep = false): Promise<ManifestSummary & { churn?: Record<string, number> }> {
 		return this.queue.run(async () => {
 			const vm = this.vm, disk = this.disk;
 			if (!vm || !disk) throw new MachineError(409, "machine is not running");
@@ -374,8 +375,7 @@ export class Machine extends DurableObject<Env> {
 							manifest = await captureCheckpoint(this.store, snap, { size: disk.size, chunkSize: disk.chunkSize, gen: disk.gen, map: disk.map }, {
 								reason, label, parent: this.head(), chunkSize: MEMORY_CHUNK, monoOriginMs: Number(this.store.getMeta("mono0") ?? "0"),
 								diskBytesSince: since.bytes, diskChunksSince: since.chunks, signal, kernel: KERNEL_VERSION,
-								// A user's label marks a moment worth keeping past retention.
-								pinned: reason === "manual" && !!label,
+								pinned: keep,
 							});
 						},
 						hold: () => "continue",

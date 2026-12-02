@@ -106,7 +106,7 @@ and one per day for a month; label a checkpoint to keep it).
 
 ## Limits
 
-- **Outbound TCP only.** The guest's TCP goes out through the Durable
+- **Networking.** The guest's TCP goes out through the Durable
   Object (`cloudflare:sockets`) and names resolve over DNS-over-HTTPS, so
   `apk add`, `git clone` and `curl` work. Inbound only through the
   authenticated HTTP port proxy (no raw TCP, no TLS termination), no UDP

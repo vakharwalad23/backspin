@@ -142,7 +142,8 @@ export class Service {
 
 	async checkpoint(id: string, label: string | null = null, analyze = false): Promise<ManifestSummary & { churn?: Record<string, number> }> {
 		const m = await this.owned(id);
-		return this.call(() => m.checkpoint(this.trace, "manual", label, analyze));
+		// A label from a user marks a moment worth keeping past retention.
+		return this.call(() => m.checkpoint(this.trace, { label, analyze, keep: !!label }));
 	}
 
 	async timeline(id: string): Promise<Array<ManifestSummary & { resumable: boolean }>> {
@@ -185,7 +186,7 @@ export class Service {
 	private async resolveOrCheckpoint(id: string, target: Target, label: string): Promise<ManifestSummary> {
 		const m = await this.owned(id);
 		if (target.checkpoint || target.atMs !== undefined) return this.call(async () => m.resolve(this.trace, target));
-		return this.call(() => m.checkpoint(this.trace, "manual", label));
+		return this.call(() => m.checkpoint(this.trace, { label }));
 	}
 
 	/** A new machine from a checkpoint or moment (default: now); the original keeps running. */
