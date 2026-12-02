@@ -36,6 +36,7 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `project.create`, `key.create` | Worker, Project DO | |
 | `auth.failed` | Worker | path only |
 | `request.error` | Worker | method, path, status, error, ms |
+| `request.retry_after_reset` | Worker | a read (info, wake, timeline, job) hit a reset object and was retried once on a fresh stub |
 | `machine.create` | Machine | kind, `from` checkpoint for branches/forks |
 | `machine.boot`, `machine.restore`, `machine.ready` | Machine | `bootMs` (in-object timing, see below) |
 | `machine.restore_failed` | Machine | snapshot could not resume (other kernel build); cold boots the same disk |
@@ -80,7 +81,7 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | --- | --- | --- |
 | `request.error` 503 `checkpoint failed: snapshot: ... in flight` | the guest had I/O in flight five times in a row | retry; long-running `exec` calls hold vsock, prefer jobs |
 | `machine.restore_failed` with `saved by another kernel build` | unkernel was upgraded; old snapshots cannot resume | the machine cold-boots on the checkpoint's disk: files survive, processes do not |
-| `Durable Object reset because its code was updated` / `exceeded memory` | deploy, or two kernels in one 128 MB isolate | the next tick resumes from the latest checkpoint |
+| `Durable Object reset because its code was updated` / `exceeded memory` | deploy, or two kernels in one 128 MB isolate | reads retry once by themselves (`request.retry_after_reset`); writes (exec, checkpoint, rewind) return the error, and the next call or tick resumes from the latest checkpoint. Frequent `exceeded memory` means machines are landing together: lower `memoryMiB` |
 | a deleted machine or expired fork logs `machine.resume` again | its deletion was not durable before the object reset | every abort now waits for `storage.sync()`; list the namespace's object ids with the Cloudflare API and `POST /v1/admin/sweep-objects` them |
 | `pack ... is missing from the shared tier` / `chunk ... is missing from pack` | a branch read a chunk after its pack was swept | should not happen while its `transfers/` record exists; check `gc.shared` timing |
 | `distro image ... is missing from R2` | image not uploaded | `images/upload-alpine.sh --remote` |

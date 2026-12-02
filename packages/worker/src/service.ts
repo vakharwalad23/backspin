@@ -26,6 +26,11 @@ export function asApiError(e: unknown): ApiError {
 	return m ? new ApiError(Number(m[1]), m[2] ?? "") : new ApiError(500, msg);
 }
 
+/** The object was reset under the call (an out-of-memory isolate, a deploy): a read can safely run once more. */
+export function isResetError(e: unknown): boolean {
+	return /exceeded its memory limit|reset because|was reset|Network connection lost/i.test(e instanceof Error ? e.message : String(e));
+}
+
 export interface Target {
 	checkpoint?: string;
 	/** Epoch ms: the newest checkpoint at or before it. */
@@ -68,6 +73,17 @@ export class Service {
 		}
 	}
 
+	/** For calls that change nothing: one retry after a reset, which resumes the machine from its latest checkpoint. */
+	private async read<T>(fn: () => Promise<T>): Promise<T> {
+		try {
+			return await fn();
+		} catch (e) {
+			if (!isResetError(e)) throw asApiError(e);
+			this.log.log("request.retry_after_reset", { error: asApiError(e).message }, "warn");
+			return this.call(fn);
+		}
+	}
+
 	async createMachine(opts: { id?: string; name?: string; memoryMiB?: number; from?: { machine: string; manifest: WireManifest } } = {}): Promise<MachineInfo> {
 		const id = opts.id ?? newMachineId();
 		const memoryMiB = opts.memoryMiB ?? DEFAULT_MACHINE.memoryMiB;
@@ -88,13 +104,13 @@ export class Service {
 	}
 
 	async info(id: string): Promise<MachineInfo> {
-		const m = await this.owned(id);
-		return this.call(() => m.info(this.trace));
+		await this.owned(id);
+		return this.read(() => this.machine(id).info(this.trace));
 	}
 
 	async wake(id: string): Promise<MachineInfo> {
-		const m = await this.owned(id);
-		return this.call(() => m.wake(this.trace));
+		await this.owned(id);
+		return this.read(() => this.machine(id).wake(this.trace));
 	}
 
 	async deleteMachine(id: string): Promise<void> {
@@ -118,8 +134,8 @@ export class Service {
 	}
 
 	async timeline(id: string): Promise<Array<ManifestSummary & { resumable: boolean }>> {
-		const m = await this.owned(id);
-		return this.call(() => m.timeline(this.trace));
+		await this.owned(id);
+		return this.read(() => this.machine(id).timeline(this.trace));
 	}
 
 	/** Restores the machine in place to a checkpoint or a moment; returns once it runs again. */
@@ -222,8 +238,8 @@ export class Service {
 	}
 
 	async job(id: string, job: string): Promise<JobInfo & { log: string }> {
-		const m = await this.owned(id);
-		return this.call(() => m.job(this.trace, job));
+		await this.owned(id);
+		return this.read(() => this.machine(id).job(this.trace, job));
 	}
 
 	async gc(id: string): Promise<MachineInfo> {
