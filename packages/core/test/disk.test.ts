@@ -108,3 +108,61 @@ describe("ChunkedDisk", () => {
 		expect(() => d.write(0, [new Uint8Array(1)])).toThrow(/read-only/);
 	}));
 });
+
+describe("ChunkedDisk with lazily pulled chunks", () => {
+	it("keeps a write that landed while another write waited for the shared tier", () => withSql(async (sql) => {
+		const store = new MachineStore(sql);
+		const remoteChunk = new Uint8Array(CS).fill(5);
+		const h6 = "6".repeat(32), h7 = "7".repeat(32);
+		const gates = new Map<string, (v: Uint8Array) => void>();
+		const pending = new Map<string, Promise<Uint8Array>>();
+		const lazy = {
+			get: (h: string) => store.getChunk(h) ?? pending.get(h) ?? pending.set(h, new Promise<Uint8Array>((r) => gates.set(h, r))).get(h),
+		} as unknown as ChunkSource;
+		const d = new ChunkedDisk({ name: "data", identity: "data", size: 64 * CS, chunkSize: CS, template: () => null, store, chunks: lazy, map: new Map([[6, h6], [7, h7]]), gen: 0 });
+		const a = d.write(7 * CS - 10, [new Uint8Array(20).fill(1)]);
+		const b = d.write(7 * CS + 100, [new Uint8Array(10).fill(2)]);
+		gates.get(h7)?.(remoteChunk);
+		await b;
+		await d.flush();
+		gates.get(h6)?.(remoteChunk);
+		await a;
+		await d.flush();
+		const out = new Uint8Array(CS);
+		await d.read(7 * CS, [out]);
+		expect(out[100]).toBe(2);
+		expect(out[0]).toBe(1);
+	}));
+
+	it("discards a whole disk without allocating its size", () => withSql(async (sql) => {
+		const store = new MachineStore(sql);
+		const d = new ChunkedDisk({ name: "data", identity: "data", size: 1 << 30, chunkSize: CS, template: () => new Uint8Array(CS).fill(9), store, chunks: new ChunkSource(store), map: new Map(), gen: 0 });
+		await d.discard(0, 1 << 30);
+		await d.flush();
+		const out = new Uint8Array(8);
+		await d.read(12345 * CS, [out]);
+		expect([...out]).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+		expect(store.headMap().size).toBe((1 << 30) / CS);
+		expect(store.chunkTotals().count).toBe(0);
+	}));
+
+	it("keeps flushing after one flush failed", () => withSql(async (sql) => {
+		const store = new MachineStore(sql);
+		const d = open(store);
+		const real = store.writeHead.bind(store);
+		let fail = true;
+		store.writeHead = (c) => {
+			if (fail) throw new Error("disk full");
+			real(c);
+		};
+		await d.write(0, [new Uint8Array([1])]);
+		await expect(d.flush()).rejects.toThrow(/disk full/);
+		fail = false;
+		await d.write(CS, [new Uint8Array([2])]);
+		await d.flush();
+		expect(store.headMap().size).toBe(2);
+		const back = new Uint8Array(1);
+		await open(store).read(0, [back]);
+		expect(back[0]).toBe(1);
+	}));
+});

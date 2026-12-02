@@ -66,6 +66,8 @@ export class ChunkedDisk {
 	private genFresh = false;
 	readonly map: Map<number, string>;
 	private dirty = new Map<number, Uint8Array>();
+	/** Shared, never written: a discarded chunk in `dirty` without allocating it. */
+	private readonly zeroChunk: Uint8Array;
 	private inflight = new Map<number, Uint8Array>();
 	private chain: Promise<void> = Promise.resolve();
 	private waiters: Array<{ after: number; resolve: () => void }> = [];
@@ -79,6 +81,7 @@ export class ChunkedDisk {
 		this.gen = opts.gen;
 		this.readOnly = !!opts.readOnly;
 		this.flags = this.readOnly ? F_RO : F_FLUSH | F_DISCARD;
+		this.zeroChunk = new Uint8Array(opts.chunkSize);
 	}
 
 	/** Current content of one chunk; a promise only when it must come from the shared tier. */
@@ -136,19 +139,35 @@ export class ChunkedDisk {
 			src.set(v, p);
 			p += v.length;
 		}
-		return this.forChunks(off, len, (idx, data, from, to, pos) => {
+		const mapped = new Map<number, string | undefined>();
+		for (let i = Math.floor(off / this.chunkSize); i * this.chunkSize < off + len; i++) mapped.set(i, this.map.get(i));
+		return this.forChunks(off, len, (idx, fetched, from, to, pos) => {
 			let mine = this.dirty.get(idx);
-			if (!mine) {
+			if (!mine || mine === this.zeroChunk) {
+				// The fetch may have waited on the shared tier while other writes landed and flushed.
+				const base = mine ?? this.inflight.get(idx) ?? (this.map.get(idx) === mapped.get(idx) ? fetched : this.chunk(idx));
+				if (!(base instanceof Uint8Array)) throw new Error(`chunk ${idx} changed while it was being read`);
 				mine = new Uint8Array(this.chunkSize);
-				mine.set(data);
+				mine.set(base);
 				this.dirty.set(idx, mine);
 			}
 			mine.set(src.subarray(pos, pos + (to - from)), from);
 		});
 	}
 
+	/** Whole chunks become zero without allocating them; partial ones are written with zeros. */
 	discard(off: number, len: number): void | Promise<void> {
-		return this.write(off, [new Uint8Array(len)]);
+		if (this.readOnly) throw new Error("read-only disk");
+		const cs = this.chunkSize;
+		const first = Math.ceil(off / cs), last = Math.floor((off + len) / cs);
+		if (last <= first) return this.write(off, [new Uint8Array(len)]);
+		this.freshGen();
+		for (let i = first; i < last; i++) this.dirty.set(i, this.zeroChunk);
+		const head = first * cs - off, tail = off + len - last * cs;
+		const parts: Array<void | Promise<void>> = [];
+		if (head > 0) parts.push(this.write(off, [new Uint8Array(head)]));
+		if (tail > 0) parts.push(this.write(last * cs, [new Uint8Array(tail)]));
+		if (parts.some((x) => x instanceof Promise)) return Promise.all(parts).then(() => {});
 	}
 
 	flush(): Promise<void> {
@@ -156,12 +175,22 @@ export class ChunkedDisk {
 		const batch = this.dirty;
 		this.dirty = new Map();
 		for (const [k, v] of batch) this.inflight.set(k, v);
-		this.chain = this.chain.then(() => this.persist(batch, seq));
-		const p = this.chain;
-		this.saving = p;
-		void p.finally(() => {
-			if (this.saving === p) this.saving = null;
+		const p = this.chain.then(() => this.persist(batch, seq)).catch((e: unknown) => {
+			// Not saved: put the chunks back so the next flush retries them.
+			for (const [idx, data] of batch) {
+				if (this.inflight.get(idx) !== data) continue;
+				this.inflight.delete(idx);
+				if (!this.dirty.has(idx)) this.dirty.set(idx, data);
+			}
+			throw e;
 		});
+		// One failed save must not fail every later flush.
+		this.chain = p.catch(() => {});
+		this.saving = p;
+		const clear = () => {
+			if (this.saving === p) this.saving = null;
+		};
+		p.then(clear, clear);
 		return p;
 	}
 
@@ -191,7 +220,7 @@ export class ChunkedDisk {
 	private async persist(batch: Map<number, Uint8Array>, seq: number): Promise<void> {
 		const t0 = Date.now();
 		const hashed: Array<[number, string, Uint8Array]> = [];
-		for (const [idx, data] of batch) hashed.push([idx, isZero(data) ? ZERO_HASH : await hashChunk(data), data]);
+		for (const [idx, data] of batch) hashed.push([idx, data === this.zeroChunk || isZero(data) ? ZERO_HASH : await hashChunk(data), data]);
 		let newChunks = 0, bytes = 0;
 		const store = this.opts.store;
 		store.transaction(() => {
