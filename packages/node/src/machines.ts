@@ -2,9 +2,9 @@ import { rm } from "node:fs/promises";
 import { Worker } from "node:worker_threads";
 import { createLogger } from "@backspin/core/log";
 import type { MachineApi } from "@backspin/engine/directory";
-import { threadResponse } from "./http.ts";
+import { readCapped, threadResponse } from "./http.ts";
 import { machineDb } from "./paths.ts";
-import { CALLS, type FromThread, type GuestNet, type ThreadData, type ToThread } from "./protocol.ts";
+import { CALLS, PROXY_BODY_BYTES, type FromThread, type GuestNet, type ThreadData, type ToThread } from "./protocol.ts";
 
 /** The server's end of a terminal: what the machine thread sends back. */
 export interface TerminalSink {
@@ -13,6 +13,8 @@ export interface TerminalSink {
 }
 
 const log = createLogger({ trace: "threads" });
+
+const PROXY_TIMEOUT_MS = 60_000;
 
 interface Pending {
 	resolve(v: unknown): void;
@@ -90,10 +92,19 @@ class MachineThread {
 		}
 	}
 
-	request<T>(make: (id: number) => ToThread): Promise<T> {
+	/** `timeoutMs` fails the caller with `timeoutError` and forgets the answer if it comes later. */
+	request<T>(make: (id: number) => ToThread, timeoutMs?: number, timeoutError = "timed out"): Promise<T> {
 		const id = this.nextId++;
 		return new Promise<T>((resolve, reject) => {
-			this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+			const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+				this.pending.delete(id);
+				reject(new Error(timeoutError));
+			}, timeoutMs);
+			const done = <A>(fn: (a: A) => void) => (a: A) => {
+				clearTimeout(timer);
+				fn(a);
+			};
+			this.pending.set(id, { resolve: done(resolve as (v: unknown) => void), reject: done(reject) });
 			this.worker.postMessage(make(id));
 		});
 	}
@@ -140,8 +151,12 @@ export class MachineThreads {
 		const methods: Record<string, unknown> = {};
 		for (const method of CALLS) methods[method] = (...args: unknown[]) => call(method, args);
 		methods.httpPort = async (trace: string, port: number, path: string, req: Request) => {
-			const body = req.method === "GET" || req.method === "HEAD" ? null : await req.arrayBuffer();
-			return (await this.thread(name)).request((id) => ({ kind: "http", id, trace, port, path, method: req.method, headers: [...req.headers], body }));
+			const hasBody = req.method !== "GET" && req.method !== "HEAD";
+			const body = hasBody ? await readCapped(req.body, PROXY_BODY_BYTES) : null;
+			if (hasBody && body === null) throw new Error(`[413] request bodies through the port proxy are limited to ${PROXY_BODY_BYTES >> 20} MiB`);
+			const thread = await this.thread(name);
+			return thread.request((id) => ({ kind: "http", id, trace, port, path, method: req.method, headers: [...req.headers], body }),
+				PROXY_TIMEOUT_MS, `[504] guest port ${port} did not answer within ${PROXY_TIMEOUT_MS / 1000} s`);
 		};
 		return methods as unknown as MachineApi;
 	}

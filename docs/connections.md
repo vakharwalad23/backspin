@@ -149,7 +149,9 @@ Main thread <-> machine thread (`packages/node/src/protocol.ts`): `call`
 headers, body bytes) answered by `http-result`; `term-open`, `term-in`,
 `term-close` and `term-out`, `term-closed` for terminals; `reset` from the
 thread asks the server to terminate it. Rate limits are in-memory windows
-in the server process.
+in the server process. The port proxy buffers bodies whole to cross the
+thread boundary: up to 32 MiB each way (413 for a larger request, 502 for
+a larger response), and 504 when the guest has not answered in 60 s.
 
 ## Durable Object <-> guest (unkernel)
 

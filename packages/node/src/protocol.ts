@@ -28,3 +28,6 @@ export const CALLS = new Set([
 	"init", "info", "wake", "exec", "checkpoint", "timeline", "resolve", "rewind", "restart", "exportCheckpoint",
 	"unpin", "startJob", "job", "diffDisks", "adminInfo", "destroy", "wipe", "runGc",
 ]);
+
+/** Proxied bodies are buffered whole to cross the thread boundary; this bounds what one request or response can hold. */
+export const PROXY_BODY_BYTES = 32 << 20;

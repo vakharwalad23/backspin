@@ -27,3 +27,25 @@ export function threadResponse(status: number, headers: Array<[string, string]>,
 	if (status < 200 || status > 599) return new Response("the guest answered with an invalid status", { status: 502 });
 	return new Response(NULL_BODY.has(status) ? null : body, { status, headers });
 }
+
+/** The whole body, or null once it passes `maxBytes` (the rest is not read). */
+export async function readCapped(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<ArrayBuffer | null> {
+	if (!body) return new ArrayBuffer(0);
+	const parts: Uint8Array[] = [];
+	let total = 0;
+	for await (const part of body as unknown as AsyncIterable<Uint8Array>) {
+		total += part.byteLength;
+		if (total > maxBytes) {
+			await body.cancel().catch(() => {});
+			return null;
+		}
+		parts.push(part);
+	}
+	const out = new Uint8Array(total);
+	let at = 0;
+	for (const p of parts) {
+		out.set(p, at);
+		at += p.byteLength;
+	}
+	return out.buffer;
+}

@@ -9,10 +9,11 @@ import { DEFAULT_MEMORY_MIB } from "@backspin/engine/kernel";
 import { MachineEngine } from "@backspin/engine/machine";
 import { coreDevices, createKernelOn } from "unkernel/core";
 import { sqliteAlarms } from "./alarms.ts";
+import { readCapped } from "./http.ts";
 import { cachedImage } from "./image.ts";
 import { guestNetwork } from "./net.ts";
 import { machineDb } from "./paths.ts";
-import { CALLS, type FromThread, type ThreadData, type ToThread } from "./protocol.ts";
+import { CALLS, PROXY_BODY_BYTES, type FromThread, type ThreadData, type ToThread } from "./protocol.ts";
 import { fsRecords } from "./records.ts";
 
 // One machine per worker thread: unkernel runs one kernel per thread, and
@@ -91,7 +92,9 @@ port.on("message", (m: ToThread) => {
 				try {
 					const req = new Request("http://guest/", { method: m.method, headers: m.headers, body: m.body });
 					const res = await e.httpPort(m.trace, m.port, m.path, req);
-					post({ kind: "http-result", id: m.id, status: res.status, headers: [...res.headers], body: await res.arrayBuffer() });
+					const body = await readCapped(res.body, PROXY_BODY_BYTES);
+					if (body === null) throw new Error(`[502] the guest's response is over ${PROXY_BODY_BYTES >> 20} MiB`);
+					post({ kind: "http-result", id: m.id, status: res.status, headers: [...res.headers], body });
 				} catch (err) {
 					post({ kind: "result", id: m.id, ok: false, error: err instanceof Error ? err.message : String(err) });
 				}
