@@ -11,8 +11,8 @@ export interface SweptObject {
 /**
  * Inspects Machine objects by id (from Cloudflare's object listing) and
  * wipes the ones nothing can reach: machines no project lists, forks past
- * their expiry or whose share is gone, and leftover storage without a
- * config (diff helpers). `dryRun` (the default) only reports.
+ * their expiry, and storage without a config except a diff helper still
+ * within its time. `dryRun` (the default) only reports.
  */
 export async function sweepObjects(env: Env, trace: string, log: Logger, ids: string[], dryRun: boolean): Promise<SweptObject[]> {
 	const out: SweptObject[] = [];
@@ -25,11 +25,13 @@ export async function sweepObjects(env: Env, trace: string, log: Logger, ids: st
 			continue;
 		}
 		const stub = env.MACHINE.get(doId);
-		const { stored, config } = await stub.adminInfo(trace);
+		const { stored, config, helperExpiresMs } = await stub.adminInfo(trace);
 		let verdict: SweptObject["verdict"] = "kept", why = "";
 		if (!stored) {
 			verdict = "empty";
 			why = "no storage";
+		} else if (!config && helperExpiresMs !== null && Date.now() < helperExpiresMs) {
+			why = "diff helper still running";
 		} else if (!config) {
 			verdict = "orphan";
 			why = "storage without a machine";

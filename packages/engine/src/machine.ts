@@ -601,8 +601,10 @@ export class MachineEngine {
 	}
 
 	/** For the admin sweep: what this object is, without waking its kernel or creating storage. */
-	async adminInfo(_trace: string): Promise<{ stored: boolean; config: MachineConfig | null }> {
-		return { stored: this.exists(), config: this.configOrNull() };
+	async adminInfo(_trace: string): Promise<{ stored: boolean; config: MachineConfig | null; helperExpiresMs: number | null }> {
+		const stored = this.exists();
+		const helperExpires = stored ? Number(this.store.getMeta("helper_expires") ?? "0") : 0;
+		return { stored, config: this.configOrNull(), helperExpiresMs: helperExpires || null };
 	}
 
 	async unpin(trace: string, ref: string): Promise<void> {
