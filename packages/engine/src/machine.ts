@@ -470,7 +470,8 @@ export class MachineEngine {
 		const vm = await this.ensureRunning(trace);
 		const headers = new Headers(req.headers);
 		for (const h of ["authorization", "cookie", "host", "x-trace-id", "cf-connecting-ip", "x-forwarded-for", "x-real-ip"]) headers.delete(h);
-		for (const h of [...headers.keys()]) if (h.startsWith("cf-")) headers.delete(h);
+		// WebSocket clients may carry the key as a subprotocol.
+		for (const h of [...headers.keys()]) if (h.startsWith("cf-") || h.startsWith("sec-websocket-")) headers.delete(h);
 		const body = req.method === "GET" || req.method === "HEAD" ? undefined : req.body;
 		let res: Response;
 		try {

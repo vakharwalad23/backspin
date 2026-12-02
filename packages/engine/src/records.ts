@@ -24,4 +24,7 @@ export const ShareRecordSchema = z.object({
 export type ShareRecord = z.infer<typeof ShareRecordSchema>;
 
 /** transfers/<id>.json in R2: a branch or fork still hydrating (its manifest), or a diff in progress. */
-export const TransferRecordSchema = z.union([z.object({ id: z.string(), a: wire, b: wire, expiresMs: z.number() }), wire]);
+export const TransferRecordSchema = z.union([
+	z.object({ id: z.string(), project: z.string().optional(), machine: z.string().optional(), a: wire, b: wire, expiresMs: z.number() }),
+	wire,
+]);

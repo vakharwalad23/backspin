@@ -190,6 +190,8 @@ export class Service {
 
 	/** A new machine from a checkpoint or moment (default: now); the original keeps running. */
 	async branch(id: string, target: Target, name?: string): Promise<MachineInfo> {
+		// Checked before anything is pinned or published: a refused branch must leave nothing behind.
+		this.requireFullKey();
 		const cp = await this.resolveOrCheckpoint(id, target, "branch point");
 		const branchId = newMachineId();
 		const manifest = await this.exported(id, cp.id, { pinRef: `branch:${branchId}` });
@@ -204,10 +206,11 @@ export class Service {
 		const b = await this.resolveOrCheckpoint(id, to, "diff");
 		const helperId = `h${randomId(8)}`;
 		const pinRef = `diff:${helperId}`;
-		const [ma, mb] = await Promise.all([this.exported(id, a.id, { diskOnly: true, pinRef }), this.exported(id, b.id, { diskOnly: true, pinRef })]);
 		const helper = this.dir.machine(`helper/${helperId}`);
-		await this.dir.records.put(`transfers/${helperId}.json`, { id: helperId, a: ma, b: mb, expiresMs: Date.now() + HELPER_TTL_MS });
 		try {
+			const [ma, mb] = await Promise.all([this.exported(id, a.id, { diskOnly: true, pinRef }), this.exported(id, b.id, { diskOnly: true, pinRef })]);
+			// The record names the source too, so the hourly sweep can release the pins of a diff that never finished.
+			await this.dir.records.put(`transfers/${helperId}.json`, { id: helperId, project: this.project, machine: id, a: ma, b: mb, expiresMs: Date.now() + HELPER_TTL_MS });
 			const r = await this.call(() => helper.diffDisks(this.trace, ma, mb));
 			return { from: a.id, to: b.id, ...r };
 		} finally {
@@ -221,11 +224,17 @@ export class Service {
 	async share(id: string, target: Target, ttlMs: number | null): Promise<ShareEntry> {
 		const cp = await this.resolveOrCheckpoint(id, target, "shared");
 		const shareId = randomId(16);
-		const manifest = await this.exported(id, cp.id, { pinRef: `share:${shareId}` });
 		const entry: ShareEntry = { id: shareId, machine: id, checkpoint: cp.id, createdMs: Date.now(), expiresMs: ttlMs ? Date.now() + ttlMs : null };
-		const record: ShareRecord = { ...entry, project: this.project, manifest };
-		await this.dir.records.put(`shares/${entry.id}.json`, record);
-		await this.projectStub().addShare(entry);
+		try {
+			const manifest = await this.exported(id, cp.id, { pinRef: `share:${shareId}` });
+			const record: ShareRecord = { ...entry, project: this.project, manifest };
+			await this.dir.records.put(`shares/${entry.id}.json`, record);
+			await this.projectStub().addShare(entry);
+		} catch (e) {
+			await this.dir.records.delete(`shares/${shareId}.json`).catch(() => {});
+			await this.machine(id).unpin(this.trace, `share:${shareId}`).catch(() => {});
+			throw e;
+		}
 		this.log.log("share.create", { machine: id, checkpoint: cp.id, share: entry.id.slice(0, 6) });
 		return entry;
 	}
@@ -302,7 +311,7 @@ export class Service {
 /** Opens a fork of a shared moment: a fresh machine that expires, never touching the original. */
 export async function openShareFork(dir: Directory, trace: string, shareId: string, ttlMs = FORK_TTL_MS): Promise<{ fork: string; expiresMs: number }> {
 	const record = await readShare(dir, shareId);
-	ttlMs = Math.min(FORK_TTL_MS, Math.max(MIN_FORK_TTL_MS, ttlMs));
+	ttlMs = Math.round(Math.min(FORK_TTL_MS, Math.max(MIN_FORK_TTL_MS, ttlMs)));
 	const fork = randomId(12);
 	const cfg: MachineConfig = {
 		id: `f${fork}`, project: record.project, name: `share ${shareId.slice(0, 6)}`, kind: "fork",

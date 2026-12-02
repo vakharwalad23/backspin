@@ -10,6 +10,8 @@ export interface RouterHost {
 	readonly adminTokenSha256?: string | undefined;
 	/** Rate limits: false when `key` is over its limit ("key": an API key, "share": a client address on the share routes). */
 	allow(kind: "key" | "share", key: string): Promise<boolean>;
+	/** The client's address as this runtime can trust it (rate limits on the public share routes). */
+	clientAddress(req: Request): string;
 	/** The web UI's static files (and `/share.html`). */
 	assets(req: Request): Promise<Response>;
 	/** Opens a terminal WebSocket to the named machine (each runtime upgrades its own way). */
@@ -31,7 +33,7 @@ function bearer(req: Request): string | null {
 	return protos.find((p) => p.startsWith("bsk_")) ?? null;
 }
 
-export async function authenticate(host: RouterHost, req: Request, log: Logger): Promise<{ project: string; grant: KeyGrant }> {
+async function authenticate(host: RouterHost, req: Request, log: Logger): Promise<{ project: string; grant: KeyGrant }> {
 	const m = KEY.exec(bearer(req) ?? "");
 	if (m?.[1] && m[2]) {
 		const grant = await host.dir.project(m[1]).verifyKey(m[2]);
@@ -221,8 +223,7 @@ async function shareRoute(host: RouterHost, req: Request, trace: string, parts: 
 	const [shareId, sub, fork, leaf] = parts;
 	if (!shareId) throw new ApiError(404, "not found");
 	if (sub === "forks") {
-		const ip = req.headers.get("cf-connecting-ip") ?? "local";
-		if (!(await host.allow("share", ip))) throw new ApiError(429, "rate limited: too many forks from this address");
+		if (!(await host.allow("share", host.clientAddress(req)))) throw new ApiError(429, "rate limited: too many forks from this address");
 	}
 	if (!sub && req.method === "GET") {
 		await readShare(host.dir, shareId);

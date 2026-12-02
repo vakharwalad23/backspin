@@ -39,10 +39,15 @@ export async function sha256Hex(s: string): Promise<string> {
 	return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
 }
 
+/** NULL means the whole project; anything unreadable means no machines at all (a damaged scope must not widen). */
 function parseMachines(v: unknown): string[] | null {
-	if (typeof v !== "string") return null;
-	const parsed: unknown = JSON.parse(v);
-	return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : null;
+	if (v === null || v === undefined) return null;
+	try {
+		const parsed: unknown = JSON.parse(String(v));
+		return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+	} catch {
+		return [];
+	}
 }
 
 export function randomId(bytes: number): string {

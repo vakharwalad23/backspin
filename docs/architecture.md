@@ -151,9 +151,11 @@ an idle guest yields 0 times in 10 s, a busy loop about 450, measured
 2026-12-02) or a running job. The interval is `checkpointIntervalMs`
 (30 s) while a user was active in the last minute or a job runs, and four
 times that for background work alone. So an eviction loses at most 40 s
-of a job's or an active user's work, at most 130 s of other background
-work, and none of a quiet guest's (its in-memory changes are captured by
-the idle checkpoint before it sleeps, or the next active one).
+of a job's or an active user's work and at most 130 s of other CPU-bound
+or disk-writing background work. Changes that touch only memory and use
+little CPU (a daemon answering the network, files in `/dev/shm`, dirty
+pages not yet written back) count as quiet: until the next active or idle
+checkpoint, an eviction can lose up to `idleMs` (5 min) of those.
 
 **Idle.** No API call, terminal input or running job for `idleMs`
 (5 min): checkpoint (`idle`), mark sleeping, delete the alarm, abort. A

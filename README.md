@@ -59,7 +59,8 @@ project, the shared packs and share records as files, and the Alpine image
 (downloaded once and checked against its hash). `BACKSPIN_GUEST_NET` is
 `public` (the internet, but no private or loopback addresses; the default),
 `all`, or `none`. Machines whose alarm was pending when the server stopped
-resume when it starts again. Not yet on Node: the admin object sweep
+resume when it starts again. Share-fork rate limits key on the TCP peer
+address; behind a reverse proxy they see the proxy. Not yet on Node: the admin object sweep
 (Cloudflare-only) and S3 as the shared tier (a `PackStore` over S3 is the
 next adapter).
 
@@ -148,8 +149,9 @@ and one per day for a month; label a checkpoint to keep it).
 - **Eviction loses at most 40 s** of a job's or an active user's work
   (30 s checkpoint interval plus a 10 s tick), at most 130 s of background
   work nobody is watching (run long work as a job for the tight bound),
-  and nothing at idle sleep. Quiet guests are not checkpointed at all
-  until something happens.
+  and nothing at idle sleep. Quiet guests are not checkpointed until
+  something happens, so memory-only changes made with little CPU (a network
+  daemon's state, `/dev/shm`) can lose up to 5 minutes to an eviction.
 - **Rewind restarts the object**: open terminals reconnect; TCP connections
   and `exec` calls in flight are reset (unkernel's restore semantics).
 - **Diff compares file contents and existence**, not permissions or times.

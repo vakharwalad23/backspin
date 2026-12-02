@@ -15,6 +15,8 @@ function routerHost(env: Env): RouterHost {
 		dir,
 		adminTokenSha256: env.ADMIN_TOKEN_SHA256,
 		allow: async (kind, key) => (await (kind === "key" ? env.API_LIMIT : env.SHARE_LIMIT).limit({ key })).success,
+		// Cloudflare sets this header itself; a client cannot forge it.
+		clientAddress: (req) => req.headers.get("cf-connecting-ip") ?? "unknown",
 		assets: (req) => env.ASSETS.fetch(req),
 		terminal: (machine, req, trace) => {
 			const fwd = new Request(req.url, req);

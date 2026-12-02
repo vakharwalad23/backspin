@@ -21,7 +21,10 @@ Never logged: API keys, share secrets (only the first 6 chars of a share
 id), command lines, stdin/stdout, terminal bytes, file contents.
 
 On the Node host the same JSON lines go to the server's stdout (machine
-threads share it); `server.listening` and `request.crash` are its own.
+threads share it); `server.listening`, `server.resume_failed`,
+`request.crash`, `thread.crashed` (an uncaught error ended a machine
+thread; its calls fail like a reset and the next call starts a new one)
+and `thread.message_failed` are its own.
 
 ## Trace ids
 

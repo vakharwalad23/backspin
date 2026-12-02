@@ -49,7 +49,10 @@ async function livePacks(dir: Directory, now: number, prune: boolean): Promise<S
 		const r = TransferRecordSchema.parse(value);
 		if ("a" in r) {
 			if (now <= r.expiresMs) [r.a, r.b].forEach(add);
-			else if (prune) await dir.records.delete(key);
+			else if (prune) {
+				await dir.records.delete(key);
+				if (r.project && r.machine) await dir.machine(`${r.project}/${r.machine}`).unpin("cron", `diff:${r.id}`).catch(() => {});
+			}
 		} else add(r);
 	}
 	return live;

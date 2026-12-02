@@ -21,7 +21,7 @@ own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
 | `POST /v1/admin/sweep-objects` (admin token) | `{ ids: [64-hex DO ids], dryRun? (default true) }` | `[{ id, verdict: kept/orphan/empty, why, wiped }]` |
 | `GET /v1/keys` (full key) | | `[{ id, label, createdMs, machines }]` (`machines` null: the whole project) |
 | `POST /v1/keys` (full key) | `{ label?, machines? }` | `{ id, key }`, the key shown once; with `machines` it reaches only those |
-| `POST /v1/keys/:id/rotate` (full key) | | `{ id, key }`: new secret, same id and scope; the old one stops at once |
+| `POST /v1/keys/:id/rotate` (full key) | | `{ id, key }`: new secret, same id and scope; the old one is refused from then on (terminals already open stay open) |
 | `DELETE /v1/keys/:id` (full key) | | `{ ok }` |
 | `GET /v1/machines` | | `[{ id, name, createdMs, parentMachine, parentCheckpoint }]` (only the key's machines) |
 | `POST /v1/machines` | `{ name?, memoryMiB? (48-96) }` | MachineInfo |
@@ -82,7 +82,7 @@ trace id first.
   diff helpers: `init(cfg, fromManifest?)`, `info`, `wake`, `exec`,
   `checkpoint`, `timeline`, `resolve`, `rewind(checkpoint)` (resets the
   object once the target is durable, so the call itself fails), `restart`,
-  `exportCheckpoint(id, {pinRef, diskOnly})`, `unpin(ref)`, `startJob`, `job`, `runGc`,
+  `exportCheckpoint(id, {pinRef, diskOnly})`, `unpin(ref)`, `startJob`, `job`, `httpPort`, `runGc`,
   `diffDisks(a, b)`, `adminInfo`, `destroy`, `wipe`; `fetch` for the
   terminal WebSocket (with `x-trace-id`).
 
@@ -141,7 +141,7 @@ local state:
 | machine database | `<data>/machines/<name with / as ~>.sqlite` (node:sqlite, WAL), plus `host_alarm (at)` |
 | project database | `<data>/projects/<project>.sqlite`, created on its first write |
 | packs | `<data>/packs/<hash>` (`fsPackStore`) |
-| records | `<data>/records/shares/*.json`, `<data>/records/transfers/*.json` |
+| records | `<data>/records/shares/*.json`, `<data>/records/transfers/*.json` (a diff's record names its source project and machine) |
 | image | `<data>/images/<sha256>.erofs`, downloaded from the unkernel release |
 
 Main thread <-> machine thread (`packages/node/src/protocol.ts`): `call`

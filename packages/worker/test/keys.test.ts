@@ -29,6 +29,14 @@ describe("project keys", () => {
 		});
 	});
 
+	it("treats a damaged scope as no machines, never as the whole project", async () => {
+		await runInDurableObject(env.PROJECT.get(env.PROJECT.idFromName("p00000000000a")), async (p: Project, state: DurableObjectState) => {
+			const k = await p.createKey("t", "p00000000000a", "ci", ["m0123456789ab"]);
+			state.storage.sql.exec("UPDATE keys SET machines = 'not json' WHERE id = ?", k.id);
+			expect(await p.verifyKey(secret(k.key))).toEqual({ id: k.id, machines: [] });
+		});
+	});
+
 	it("answers no for a project that was never created, without creating it", async () => {
 		const other = env.PROJECT.get(env.PROJECT.idFromName("pffffffffffff"));
 		await runInDurableObject(other, async (p: Project, state: DurableObjectState) => {
