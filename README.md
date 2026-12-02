@@ -133,6 +133,27 @@ and one per day for a month; label a checkpoint to keep it).
   "headers": { "Authorization": "Bearer bsk_..." } } } }
 ```
 
+## Examples
+
+`examples/` holds runnable scripts, one use case each, with no
+dependencies (Node 24 runs them as they are). They create their own
+machines and delete them when done.
+
+```sh
+BACKSPIN_URL=http://localhost:9090 BACKSPIN_KEY=bsk_... node examples/agent-undo.ts
+```
+
+| Script | Shows |
+| --- | --- |
+| `agent-undo.ts` | an agent loop where every step runs behind a checkpoint; a step that fails the health check (deleting the project, killing its worker) is rewound, processes included |
+| `mcp-agent.ts` | the same through the MCP tools over raw JSON-RPC: exec returns its checkpoint, diff explains a bad step, rewind takes it back |
+| `fan-out.ts` | one prepared machine branched four ways; each branch installs its own compressor and runs in parallel; the best one is kept |
+| `bisect.ts` | a binary search over a machine's history with throwaway branches, ending at the step that broke the test and its diff |
+| `what-changed.ts` | what a command (default: an `apk add` plus edits) added, changed and removed on disk, then a rewind that undoes it |
+| `share-repro.ts` | a broken moment shared as a link; the recipient forks it, fixes it in their own shell, and the original stays as it was |
+| `long-job.ts` | a 90 s job through a forced restart: it resumes from the latest checkpoint and finishes |
+| `preview-server.ts` | a web server in the guest reached through the port proxy, then rewound to an earlier version of the site while running |
+
 ## Limits
 
 - **Networking.** The guest's TCP goes out through the Durable

@@ -24,6 +24,7 @@ Start with [README.md](README.md) for usage, then `docs/`:
 | `packages/node` | the Node host: HTTP and WebSocket server over the engine router, one worker thread per machine (`src/thread.ts`), files and node:sqlite for state |
 | `packages/cli` | `backspin` CLI (Node 24, no dependencies; `src/cli.ts` commands, `src/bin.ts` entry) |
 | `packages/web` | web UI (plain TypeScript + xterm, bundled by esbuild into `dist/`, served as Worker assets) |
+| `examples/` | runnable use-case scripts over the REST API and MCP (`client.ts` holds the shared calls); typechecked as `@backspin/examples` |
 | `patches/` | the pnpm patch to the published unkernel SDK (docs/tech-stack.md lists each change) |
 | `images/` | `upload-alpine.sh`: puts the pinned Alpine image into R2 |
 
