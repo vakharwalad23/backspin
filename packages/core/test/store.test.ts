@@ -15,6 +15,13 @@ function manifest(id: string, createdMs: number, extra: Partial<Manifest> = {}):
 }
 
 describe("MachineStore", () => {
+	it("tells whether a database already holds a machine, without creating one", () => withSql((sql) => {
+		expect(MachineStore.exists(sql)).toBe(false);
+		expect(sql.exec("SELECT name FROM sqlite_master").length).toBe(0);
+		new MachineStore(sql);
+		expect(MachineStore.exists(sql)).toBe(true);
+	}));
+
 	it("stores chunks once and counts writes", () => withSql((sql) => {
 		const s = new MachineStore(sql);
 		expect(s.putChunk(h(1), new Uint8Array([1, 2, 3]))).toBe(true);

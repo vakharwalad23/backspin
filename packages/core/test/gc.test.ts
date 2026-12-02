@@ -82,3 +82,32 @@ describe("gc", () => {
 		expect([...store.remoteLocations([h(1), h(2)]).keys()]).toEqual([h(1)]);
 	}));
 });
+
+describe("pins", () => {
+	it("keeps a checkpoint while any share or branch pins it, and lets retention drop it after", () => withSql((sql) => {
+		const store = new MachineStore(sql);
+		const m = (id: string, ageMs: number): Manifest => ({
+			id, parent: null, createdMs: NOW - ageMs, uptimeMs: 0, reason: "periodic", label: null,
+			memory: { bytes: 65536, chunkSize: 65536, hashes: [h(Number.parseInt(id.slice(1), 10) + 1)] },
+			disk: { size: 1 << 30, chunkSize: 65536, gen: 1, entries: new Map() },
+			host: "{}", bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned: false,
+		});
+		for (const [id, age] of [["m1", 50 * 86_400_000], ["m2", 1000]] as const) {
+			store.putManifest(m(id, age));
+			store.putChunk(m(id, age).memory.hashes[0]!, new Uint8Array([1]));
+		}
+		store.addPin("m1", "share:a");
+		store.addPin("m1", "branch:b");
+		const policy = { keepLast: 1, hourlyHours: 0, dailyDays: 0 };
+		expect(store.listManifests().find((x) => x.id === "m1")?.pinned).toBe(true);
+		collect(store, policy, NOW, new Set());
+		expect(store.getManifest("m1")).not.toBeNull();
+		store.removePins("share:a");
+		collect(store, policy, NOW, new Set());
+		expect(store.getManifest("m1")).not.toBeNull();
+		store.removePins("branch:b");
+		collect(store, policy, NOW, new Set());
+		expect(store.getManifest("m1")).toBeNull();
+		expect(store.getChunk(h(2))).toBeNull();
+	}));
+});

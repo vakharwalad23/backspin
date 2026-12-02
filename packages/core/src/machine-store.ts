@@ -21,6 +21,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS disk_head (idx INTEGER PRIMARY KEY, hash TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS remote (hash TEXT PRIMARY KEY, pack TEXT NOT NULL, off INTEGER NOT NULL, len INTEGER NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS pins (checkpoint TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (checkpoint, ref))`,
 ];
 
 export interface StoreStats {
@@ -29,7 +30,9 @@ export interface StoreStats {
 	chunksWritten: number;
 }
 
-const SUMMARY_COLS = "id, parent, created_ms, uptime_ms, reason, label, bytes_new, bytes_total, chunks_new, chunks_total, pinned";
+// A checkpoint is pinned by a user's label (the column) or by any share or branch that still needs it (pins).
+const SUMMARY_COLS = "id, parent, created_ms, uptime_ms, reason, label, bytes_new, bytes_total, chunks_new, chunks_total, "
+	+ "(pinned OR EXISTS (SELECT 1 FROM pins WHERE pins.checkpoint = manifests.id)) AS pinned";
 
 type Row = Record<string, SqlValue>;
 
@@ -73,6 +76,11 @@ export class MachineStore {
 
 	constructor(readonly sql: Sql) {
 		for (const q of SCHEMA) sql.exec(q);
+	}
+
+	/** Whether `sql` already holds a machine; reading the catalog creates nothing. */
+	static exists(sql: Sql): boolean {
+		return sql.exec("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'meta'").length > 0;
 	}
 
 	transaction<T>(fn: () => T): T {
@@ -209,8 +217,21 @@ export class MachineStore {
 		this.sql.exec("UPDATE manifests SET pinned = ? WHERE id = ?", pinned ? 1 : 0, id);
 	}
 
+	/** `ref` names who needs the checkpoint ("share:<id>", "branch:<machine>"). */
+	addPin(checkpoint: string, ref: string): void {
+		this.sql.exec("INSERT OR IGNORE INTO pins (checkpoint, ref) VALUES (?, ?)", checkpoint, ref);
+		this.stats.rowsWritten++;
+	}
+
+	removePins(ref: string): void {
+		this.sql.exec("DELETE FROM pins WHERE ref = ?", ref);
+	}
+
 	deleteManifests(ids: readonly string[]): void {
-		for (const id of ids) this.sql.exec("DELETE FROM manifests WHERE id = ?", id);
+		for (const id of ids) {
+			this.sql.exec("DELETE FROM manifests WHERE id = ?", id);
+			this.sql.exec("DELETE FROM pins WHERE checkpoint = ?", id);
+		}
 	}
 
 	/** Raw memory and disk blobs of every manifest, for GC marking without decoding hosts. */
