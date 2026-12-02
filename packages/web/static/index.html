@@ -26,6 +26,7 @@
       <h2 id="title"></h2>
       <span id="state" class="pill"></span>
       <span class="spacer"></span>
+      <input id="cplabel" type="text" placeholder="label (optional, keeps it)" aria-label="Checkpoint label">
       <button id="cp">Checkpoint</button>
       <button id="restart" title="Drop the kernel and resume from the latest checkpoint, as an eviction would">Restart</button>
       <button id="delete" class="danger">Delete</button>
@@ -48,6 +49,17 @@
         <button id="share">Share A</button>
       </div>
       <pre id="out" class="out" aria-live="polite"></pre>
+      <div id="diffview" class="diffview" hidden></div>
+      <details class="list" open>
+        <summary>Checkpoints</summary>
+        <table id="cplist" aria-label="Checkpoint list"><thead><tr><th>time</th><th>reason</th><th>label</th><th>new</th><th></th></tr></thead><tbody></tbody></table>
+      </details>
+      <details class="list">
+        <summary>Jobs</summary>
+        <div class="row"><input id="jobcmd" type="text" placeholder="command to run detached, e.g. make -j1" aria-label="Job command"><button id="jobstart">Start job</button></div>
+        <table id="joblist" aria-label="Jobs"><thead><tr><th>job</th><th>started</th><th>status</th><th></th></tr></thead><tbody></tbody></table>
+        <pre id="joblog" class="out" hidden></pre>
+      </details>
     </div>
   </section>
 </main>

@@ -55,10 +55,14 @@ await step("runs a command in the terminal", async () => {
 	await typeLine(page, "echo ui-$((40+2)) > /root/ui.txt; cat /root/ui.txt");
 	await terminalHas("ui-42");
 });
-await step("checkpoints and draws it on the timeline", async () => {
+await step("checkpoints with a label and lists it", async () => {
+	await page.type("#cplabel", "before move");
 	await page.click("#cp");
 	await until(() => (document.querySelector("#out")?.textContent ?? "").startsWith("checkpoint"));
 	if ((await page.$$(".dot")).length < 2) throw new Error("expected at least two checkpoints on the timeline");
+	const rows = await page.$$eval("#cplist tbody tr", (r) => r.map((x) => x.textContent ?? ""));
+	const newest = rows[0] ?? "";
+	if (!newest.includes("before move") || !newest.includes("kept")) throw new Error(`newest row should be the labelled, kept checkpoint: ${newest}`);
 });
 await step("diffs the picked checkpoint against now", async () => {
 	await typeLine(page, "mv /root/ui.txt /tmp/ui.txt; echo moved-away");
@@ -67,6 +71,8 @@ await step("diffs the picked checkpoint against now", async () => {
 	await page.click("#diff");
 	await until(() => /disk chunks changed/.test(document.querySelector("#out")?.textContent ?? ""));
 	if (!(await out(page)).includes("removed  /root/ui.txt")) throw new Error("diff did not list /root/ui.txt as removed");
+	const removed = await page.$$eval("#diffview td.rm", (c) => c.map((x) => x.textContent ?? ""));
+	if (!removed.includes("/root/ui.txt")) throw new Error("the diff table has no removed row for /root/ui.txt");
 });
 await step("scrubs back and rewinds", async () => {
 	const dots = await page.$$(".dot");
@@ -81,6 +87,13 @@ await step("scrubs back and rewinds", async () => {
 		e.dispatchEvent(new Event("input"));
 	});
 	if (!(await page.$eval("#scrubinfo", (e) => e.textContent ?? "")).includes("boot")) throw new Error("scrubbing to the start did not pick the boot checkpoint");
+});
+await step("starts a job and lists it", async () => {
+	await page.click("details.list:last-of-type summary");
+	await page.type("#jobcmd", "sleep 1; echo job-done");
+	await page.click("#jobstart");
+	await until(() => (document.querySelector("#out")?.textContent ?? "").includes("started"));
+	if (!(await page.$$eval("#joblist tbody tr", (r) => r.length))) throw new Error("the job list is empty");
 });
 await step("shares a moment as a link", async () => {
 	await page.click("#share");
