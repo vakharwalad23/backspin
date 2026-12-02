@@ -76,3 +76,18 @@ export const diff = (id: string, from: string, to?: string) =>
 	api<{ entries: DiffEntry[]; chunksChanged: number }>("GET", `/v1/machines/${id}/diff?from=${from}${to ? `&to=${to}` : ""}`);
 
 export const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+
+/**
+ * Runs `step` again when the machine was reset under it (503): the platform can reset an object at
+ * any time, and the machine then resumes from its latest checkpoint, so the step must be safe to repeat.
+ */
+export async function retryOnReset<T>(step: () => Promise<T>, tries = 3): Promise<T> {
+	for (let i = 1; ; i++) {
+		try {
+			return await step();
+		} catch (e) {
+			if (i >= tries || !String(e).includes(": 503 ")) throw e;
+			console.log(`  (machine was reset; repeating the step from its latest checkpoint)`);
+		}
+	}
+}

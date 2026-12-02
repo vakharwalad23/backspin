@@ -33,7 +33,12 @@ try {
 		await rewind(m.id, r.checkpoint ?? "");
 		const rewoundMs = Date.now() - t0;
 		await settle();
-		const again = await run(m.id, HEALTHY);
+		let again = await run(m.id, HEALTHY);
+		// The guest clock can lead the host's for a moment after a restore; give the worker one more beat.
+		if (again.exitCode !== 0) {
+			await settle();
+			again = await run(m.id, HEALTHY);
+		}
 		console.log(`step ${i + 1} UNDONE  ${step.intent}: it broke the machine; rewound in ${seconds(rewoundMs)}, healthy again: ${again.exitCode === 0}`);
 	}
 	const final = await run(m.id, "ls /app; echo heartbeat age: $(( $(date +%s) - $(cat /app/heartbeat) ))s");

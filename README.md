@@ -147,7 +147,7 @@ BACKSPIN_URL=http://localhost:9090 BACKSPIN_KEY=bsk_... node examples/agent-undo
 | --- | --- |
 | `agent-undo.ts` | an agent loop where every step runs behind a checkpoint; a step that fails the health check (deleting the project, killing its worker) is rewound, processes included |
 | `mcp-agent.ts` | the same through the MCP tools over raw JSON-RPC: exec returns its checkpoint, diff explains a bad step, rewind takes it back |
-| `fan-out.ts` | one prepared machine branched four ways; each branch installs its own compressor and runs in parallel; the best one is kept |
+| `fan-out.ts` | one prepared machine branched four ways; each branch installs its own compressor and runs in parallel; the results pick a winner |
 | `bisect.ts` | a binary search over a machine's history with throwaway branches, ending at the step that broke the test and its diff |
 | `what-changed.ts` | what a command (default: an `apk add` plus edits) added, changed and removed on disk, then a rewind that undoes it |
 | `share-repro.ts` | a broken moment shared as a link; the recipient forks it, fixes it in their own shell, and the original stays as it was |
@@ -174,6 +174,13 @@ BACKSPIN_URL=http://localhost:9090 BACKSPIN_KEY=bsk_... node examples/agent-undo
   and nothing at idle sleep. Quiet guests are not checkpointed until
   something happens, so memory-only changes made with little CPU (a network
   daemon's state, `/dev/shm`) can lose up to 5 minutes to an eviction.
+- **Cloudflare resets objects at times of its choosing**, also with no
+  deploy: on 2026-12-02 new branches doing heavy work in their first
+  seconds were reset in most parallel runs (`object.start` shows them
+  coming back in a new isolate). A call in flight then returns 503, the
+  guest never checkpoints the broken moment, and the next call resumes
+  from the latest checkpoint: make steps repeatable or retry them
+  (`examples/client.ts`, `retryOnReset`).
 - **Rewind restarts the object**: open terminals reconnect; TCP connections
   and `exec` calls in flight are reset (unkernel's restore semantics).
 - **Diff compares file contents and existence**, not permissions or times.
