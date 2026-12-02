@@ -36,6 +36,7 @@ pnpm --filter @backspin/worker dev  # builds the web UI, then wrangler dev on :8
 pnpm --filter @backspin/worker deploy   # backspin-dev (needs images/upload-alpine.sh --remote once)
 BACKSPIN_URL=... BACKSPIN_KEY=... node packages/worker/scripts/e2e.ts [test...]   # end-to-end checks and measurements
 pnpm --filter backspin build && node packages/cli/dist/bin.js --help   # the CLI
+BACKSPIN_URL=... BACKSPIN_KEY=... node packages/web/scripts/smoke.ts   # web UI in headless Chrome (CHROME=path)
 ```
 
 Local secrets go in `packages/worker/.dev.vars` (`ADMIN_TOKEN=...`), never
