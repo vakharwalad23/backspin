@@ -32,7 +32,7 @@ A machine is two things:
 - **Volatile**: the running kernel in the object's memory (guest RAM,
   processes, the page cache). Lost on any eviction or restart.
 - **Durable**, in the object's SQLite (`packages/core/src/machine-store.ts`):
-  - `chunks`: content-addressed 64 KiB chunks (memory and disk), keyed by a
+  - `chunks`: content-addressed chunks (16 KiB of memory, 64 KiB of disk), keyed by a
     128-bit truncated SHA-256.
   - `disk_head`: the live data disk's chunk map (chunk index -> hash).
   - `manifests`: one row per checkpoint: full memory chunk list, full disk
@@ -66,15 +66,14 @@ second) it hashes the dirty chunks, stores new ones and updates
 interrupt, so no process is forked; the disk map is then complete on its
 own), then `vm.snapshot({ liveMemory, commit, hold })`.
 The kernel parks every task; the disk is sealed (its last dirty chunks
-stored); `commit` walks the live memory in 64 KiB chunks, zeroes pages the
+stored); `commit` walks the live memory in 16 KiB chunks, zeroes pages the
 kernel reported free, hashes each and stores only chunks the machine lacks,
-then writes the manifest with the sealed disk map (memory chunks are 16 KiB,
-disk chunks 64 KiB). `hold` returns
+then writes the manifest with the sealed disk map. `hold` returns
 "continue", so the guest resumes; nothing is copied in full.
 
 **Rewind** (to a checkpoint id, or to a time: the newest checkpoint at or
-before it). The DO records `restore_target`; the Worker then calls
-`restart()`, which `ctx.abort()`s the object. A stopped kernel keeps its
+before it). The Worker resolves the target, then the DO records
+`restore_target`, waits until it is durable and `ctx.abort()`s itself. A stopped kernel keeps its
 memory until the isolate dies, so a fresh object is the only clean way to
 start another kernel. The next call boots by restore: hydrate memory
 chunks, reset `disk_head` to the manifest's map, start the kernel with
@@ -122,9 +121,16 @@ interval plus one tick of guest work is lost (40 s by default).
 sleeping machine costs storage only; the next request restores it.
 
 **Jobs.** `POST /jobs` checkpoints, then starts the command detached
-(`setsid`) with output and exit code under `/var/lib/backspin/jobs`. The
-machine stays awake while a job runs; ticks poll for its exit code. A job
-is part of the guest, so it survives restarts with its process.
+(`setsid`) with its pid, output and exit code under
+`/var/lib/backspin/jobs`. The machine stays awake while a job runs; ticks
+poll for the exit code, and a job whose process is gone without one ends
+as lost (exit code null). A job is part of the guest, so it survives
+restarts with its process; a rewind to before it started forgets it.
+
+**Kernel exit.** If the guest powers off, reboots or the kernel panics,
+the object drops itself; the next call resumes from the latest checkpoint.
+A restore that fails (a snapshot from another kernel build) cold-boots the
+checkpoint's disk and takes a fresh `boot` checkpoint, so it is not retried.
 
 **Prompt hook.** `/etc/profile.d/kw-zz-backspin.sh` prefixes PS1 with
 `$(bs-prompt)`, an SDK host command. After terminal input, the next prompt
@@ -133,7 +139,8 @@ is part of the guest, so it survives restarts with its process.
 **GC and retention.** Hourly per machine (and `POST /gc`): keep the newest
 50, one per hour for 24 h, one per day for 30 days, plus pinned (shared,
 branch points, imported) and the head; delete the other manifests, then
-every chunk no remaining manifest or the live disk map references. The
+every chunk no remaining manifest or the live disk map references (a
+pending restore target is protected like the head). The
 hourly cron sweeps `packs/` in R2: live = packs named by unexpired shares
 and open transfers; others older than 1 h are deleted. A source that finds
 its recorded pack gone republishes those chunks.

@@ -95,8 +95,9 @@ async function loadTimeline(): Promise<void> {
 function renderTimeline(): void {
 	const track = $("track");
 	const head = timeline.at(-1)?.id;
-	if (!timeline.length) return track.replaceChildren();
-	const t0 = timeline[0]!.createdMs, t1 = Math.max(timeline.at(-1)!.createdMs, t0 + 1);
+	const first = timeline[0], last = timeline.at(-1);
+	if (!first || !last) return track.replaceChildren();
+	const t0 = first.createdMs, t1 = Math.max(last.createdMs, t0 + 1);
 	track.replaceChildren(...timeline.map((c) => {
 		const d = document.createElement("button");
 		d.className = `dot ${c.reason}${c.id === pickA ? " a" : ""}${c.id === pickB ? " b" : ""}${c.id === head ? " head" : ""}`;
@@ -114,10 +115,10 @@ function renderTimeline(): void {
 
 /** Slider position to a moment, snapped to the newest checkpoint at or before it. */
 function scrubbed(): Checkpoint | null {
-	if (!timeline.length) return null;
-	const t0 = timeline[0]!.createdMs, t1 = timeline.at(-1)!.createdMs;
-	const at = t0 + (Number(($("scrub") as HTMLInputElement).value) / 1000) * (t1 - t0);
-	return timeline.filter((c) => c.createdMs <= at).at(-1) ?? timeline[0]!;
+	const first = timeline[0], last = timeline.at(-1);
+	if (!first || !last) return null;
+	const at = first.createdMs + (Number(($("scrub") as HTMLInputElement).value) / 1000) * (last.createdMs - first.createdMs);
+	return timeline.filter((c) => c.createdMs <= at).at(-1) ?? first;
 }
 
 function requireA(): string {

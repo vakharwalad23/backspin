@@ -15,8 +15,9 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
 /**
- * Which checkpoints to keep. Pinned ones (shared, labelled, branch points)
- * and `protect` (the machine's current parent) are always kept.
+ * Which checkpoints to keep. Pinned ones (shared, branch points, imported,
+ * labelled by a user) and `protect` (the head, a pending restore target)
+ * are always kept.
  */
 export function selectRetained(all: readonly ManifestSummary[], nowMs: number, policy: RetentionPolicy, protect: ReadonlySet<string> = new Set()): Set<string> {
 	const keep = new Set<string>();

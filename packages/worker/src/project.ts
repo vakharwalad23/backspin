@@ -27,7 +27,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS shares (id TEXT PRIMARY KEY, machine TEXT NOT NULL, checkpoint TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER)`,
 ];
 
-export async function sha256Hex(s: string): Promise<string> {
+async function sha256Hex(s: string): Promise<string> {
 	return toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
 }
 
@@ -83,6 +83,10 @@ export class Project extends DurableObject<Env> {
 	addShare(e: ShareEntry): void {
 		this.sql.exec("INSERT INTO shares (id, machine, checkpoint, created_ms, expires_ms) VALUES (?, ?, ?, ?, ?)",
 			e.id, e.machine, e.checkpoint, e.createdMs, e.expiresMs);
+	}
+
+	hasShare(id: string): boolean {
+		return this.sql.exec("SELECT 1 AS x FROM shares WHERE id = ?", id).length > 0;
 	}
 
 	listShares(): ShareEntry[] {

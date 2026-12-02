@@ -112,7 +112,7 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 			return json(await svc.exec(id, {
 				cmd: str(b.cmd) ?? "",
 				stdin: typeof b.stdin === "string" ? b.stdin : undefined,
-				timeoutMs: typeof b.timeoutMs === "number" ? b.timeoutMs : undefined,
+				timeoutMs: positive(b.timeoutMs, "timeoutMs"),
 				checkpoint: b.checkpoint === true,
 			}));
 		}
@@ -133,7 +133,8 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 				target({ checkpoint: url.searchParams.get("to"), at: url.searchParams.get("toAt") })));
 		case "POST shares": {
 			const b = await body(req);
-			const ttlMs = typeof b.ttlMinutes === "number" && b.ttlMinutes > 0 ? b.ttlMinutes * 60_000 : null;
+			const ttl = positive(b.ttlMinutes, "ttlMinutes");
+			const ttlMs = ttl === undefined ? null : ttl * 60_000;
 			const share = await svc.share(id, target(b), ttlMs);
 			return json({ ...share, url: `${url.origin}/s/${share.id}` }, 201);
 		}
@@ -156,6 +157,12 @@ async function route(req: Request, env: Env, trace: string, log: Logger): Promis
 	}
 }
 
+function positive(v: unknown, name: string): number | undefined {
+	if (v === undefined || v === null) return undefined;
+	if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) throw new ApiError(400, `${name} must be a positive number`);
+	return v;
+}
+
 function requireTarget(t: Target): Target {
 	if (!t.checkpoint && t.atMs === undefined) throw new ApiError(400, "give checkpoint or at");
 	return t;
@@ -175,15 +182,22 @@ async function shareRoute(req: Request, env: Env, trace: string, parts: string[]
 	}
 	if (sub === "forks" && !fork && req.method === "POST") {
 		const b = await body(req);
-		const ttlMs = typeof b.ttlSeconds === "number" ? b.ttlSeconds * 1000 : undefined;
+		const ttl = positive(b.ttlSeconds, "ttlSeconds");
+		const ttlMs = ttl === undefined ? undefined : ttl * 1000;
 		return json(await openShareFork(env, trace, shareId, ttlMs), 201);
 	}
 	if (sub === "forks" && fork && leaf === "terminal") {
+		await readShare(env, shareId);
 		const fwd = new Request(req.url, req);
 		fwd.headers.set("x-trace-id", trace);
 		return forkStub(env, shareId, fork).fetch(fwd);
 	}
 	throw new ApiError(404, "not found");
+}
+
+/** Share ids and fork ids in public paths are secrets: keep only a prefix. */
+function redact(path: string): string {
+	return path.replace(/\/(s|forks)\/([0-9a-f]{6})[0-9a-f]+/g, "/$1/$2...");
 }
 
 export default {
@@ -201,7 +215,7 @@ export default {
 			return res;
 		} catch (e) {
 			const err = asApiError(e);
-			log.log("request.error", { method: req.method, path: new URL(req.url).pathname, status: err.status, error: err.message, ms: Date.now() - t0 }, err.status >= 500 ? "error" : "warn");
+			log.log("request.error", { method: req.method, path: redact(new URL(req.url).pathname), status: err.status, error: err.message, ms: Date.now() - t0 }, err.status >= 500 ? "error" : "warn");
 			return Response.json({ error: err.message, trace }, { status: err.status, headers: { "x-trace-id": trace } });
 		}
 	},

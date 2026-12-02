@@ -40,8 +40,8 @@ own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
 
 Checkpoint: `{ id, parent, createdMs, uptimeMs, reason, label, bytesNew,
 bytesTotal, chunksNew, chunksTotal, pinned }`. `reason` is one of `boot`,
-`manual`, `exec`, `periodic`, `prompt`, `idle`, `job`, `branch`,
-`rewind`. MachineInfo: `{ id, name, kind, state, createdMs, expiresMs,
+`manual`, `exec`, `periodic`, `prompt`, `idle`, `job`; manual checkpoints
+with a label are pinned (kept past retention). MachineInfo: `{ id, name, kind, state, createdMs, expiresMs,
 head, checkpoints, storedChunks, storedBytes, written: { rows, bytes, chunks },
 jobs }` (`written` counts SQLite writes since the object last started).
 
@@ -56,15 +56,17 @@ fromAt?, to?, toAt?}`. Results are the REST JSON as text content.
 
 ## Worker -> Durable Objects
 
-RPC on stubs, every method takes the trace id first.
+RPC on stubs. Machine methods and the Project methods that log take the
+trace id first.
 
 - Project DO, named by project id: `createKey`, `verifyKey(secret)` (compares
   SHA-256 hashes), `addMachine`, `removeMachine`, `hasMachine`,
-  `listMachines`, `addShare`, `listShares`, `removeShare`.
+  `listMachines`, `addShare`, `hasShare`, `listShares`, `removeShare`.
 - Machine DO, named `<project>/<machine>` (a key for one project cannot name
   another's machine), `share/<share>/<fork>` for forks, `helper/<id>` for
   diff helpers: `init(cfg, fromManifest?)`, `info`, `wake`, `exec`,
-  `checkpoint`, `timeline`, `resolve`, `rewind`, `restart`,
+  `checkpoint`, `timeline`, `resolve`, `rewind(checkpoint)` (resets the
+  object once the target is durable, so the call itself fails), `restart`,
   `exportCheckpoint(id, {pin, diskOnly})`, `startJob`, `job`, `runGc`,
   `diffDisks(a, b)`, `destroy`, `wipe`; `fetch` for the
   terminal WebSocket (with `x-trace-id`).

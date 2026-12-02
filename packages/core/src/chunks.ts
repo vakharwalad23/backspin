@@ -2,7 +2,7 @@ import { hashChunk } from "./hash.ts";
 import type { MachineStore } from "./machine-store.ts";
 import type { ChunkLocation, PackStore } from "./storage.ts";
 
-export const PACK_BYTES = 8 << 20;
+const PACK_BYTES = 8 << 20;
 
 /**
  * Chunk reads for one machine: its own SQLite first, then the shared tier

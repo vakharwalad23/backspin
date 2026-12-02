@@ -4,7 +4,7 @@ import type { Env } from "./env.ts";
 import { DEFAULT_MACHINE, type DiffEntry, type ExecRequest, type ExecResponse, type JobInfo, type MachineConfig, type MachineInfo } from "./machine.ts";
 import { randomId, type MachineEntry, type ShareEntry } from "./project.ts";
 
-export const FORK_TTL_MS = 30 * 60_000;
+const FORK_TTL_MS = 30 * 60_000;
 const MIN_FORK_TTL_MS = 60_000;
 const HELPER_TTL_MS = 10 * 60_000;
 
@@ -122,9 +122,11 @@ export class Service {
 	/** Restores the machine in place to a checkpoint or a moment; returns once it runs again. */
 	async rewind(id: string, target: Target): Promise<{ checkpoint: ManifestSummary; machine: MachineInfo }> {
 		const m = await this.owned(id);
-		const cp = await this.call(() => m.rewind(this.trace, target));
-		await this.restartAndWake(id);
-		return { checkpoint: cp, machine: await this.call(() => this.machine(id).info(this.trace)) };
+		const cp = await this.call(async () => m.resolve(this.trace, target));
+		// rewind() resets the object once the target is durable, so its call always fails; wake() restores.
+		await m.rewind(this.trace, cp.id).catch(() => {});
+		const machine = await this.wakeFresh(id);
+		return { checkpoint: cp, machine };
 	}
 
 	/** Forces the object to drop its kernel (as an eviction would) and resume from its latest checkpoint. */
@@ -135,6 +137,10 @@ export class Service {
 
 	private async restartAndWake(id: string): Promise<MachineInfo> {
 		await this.machine(id).restart(this.trace, "api").catch(() => {});
+		return this.wakeFresh(id);
+	}
+
+	private async wakeFresh(id: string): Promise<MachineInfo> {
 		for (let attempt = 0; ; attempt++) {
 			try {
 				return await this.machine(id).wake(this.trace);
@@ -194,6 +200,7 @@ export class Service {
 	}
 
 	async revokeShare(shareId: string): Promise<void> {
+		if (!/^[0-9a-f]{32}$/.test(shareId) || !(await this.projectStub().hasShare(shareId))) throw new ApiError(404, "no such share");
 		await this.env.BLOBS.delete(`shares/${shareId}.json`);
 		await this.projectStub().removeShare(shareId);
 		this.log.log("share.revoke", { share: shareId.slice(0, 6) });
@@ -236,6 +243,8 @@ export async function openShareFork(env: Env, trace: string, shareId: string, tt
 	try {
 		await stub.init(trace, cfg, record.manifest);
 	} catch (e) {
+		// A fork that never booted has no alarm to expire it.
+		await stub.wipe(trace).catch(() => {});
 		throw asApiError(e);
 	}
 	return { fork, expiresMs: cfg.expiresMs ?? 0 };

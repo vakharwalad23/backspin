@@ -34,6 +34,9 @@ export interface CaptureOptions {
 	/** Chunk bytes the store wrote since the previous checkpoint (disk flushes in between). */
 	diskBytesSince?: number;
 	diskChunksSince?: number;
+	/** unkernel's commit signal: once it aborts the guest runs on, so the memory is no longer the snapshot's. */
+	signal?: AbortSignal;
+	pinned?: boolean;
 }
 
 function hasFreePage(free: Uint8Array, firstPage: number, pages: number): boolean {
@@ -45,7 +48,7 @@ function hasFreePage(free: Uint8Array, firstPage: number, pages: number): boolea
  * Splits memory into fixed chunks, hashes each, and stores only chunks the
  * machine does not have yet. Free pages are zeroed first so they dedupe.
  */
-export async function storeMemory(store: MachineStore, mem: Uint8Array, free: Uint8Array | null | undefined, chunkSize: number) {
+async function storeMemory(store: MachineStore, mem: Uint8Array, free: Uint8Array | null | undefined, chunkSize: number) {
 	const hashes: string[] = [];
 	let newChunks = 0, newBytes = 0, usedChunks = 0;
 	const scratch = new Uint8Array(chunkSize);
@@ -95,8 +98,9 @@ export async function captureCheckpoint(store: MachineStore, snap: LiveSnapshot,
 		chunksNew: mem.newChunks + (opts.diskChunksSince ?? 0),
 		bytesTotal: mem.usedChunks * opts.chunkSize + diskUsed * disk.chunkSize,
 		chunksTotal: mem.usedChunks + diskUsed,
-		pinned: false,
+		pinned: !!opts.pinned,
 	};
+	opts.signal?.throwIfAborted();
 	store.putManifest(m);
 	return m;
 }

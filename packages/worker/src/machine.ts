@@ -5,13 +5,14 @@ import { churnBySize, pageFingerprints } from "@backspin/core/churn";
 import { durableSql } from "@backspin/core/cloudflare/do-sql";
 import { ChunkedDisk } from "@backspin/core/disk";
 import { collect } from "@backspin/core/gc";
+import { toHex } from "@backspin/core/hash";
 import { createLogger, type Logger } from "@backspin/core/log";
 import { MachineStore } from "@backspin/core/machine-store";
 import { ZERO_HASH, fromWire, manifestHashes, toWire, wireLocations, type CheckpointReason, type Manifest, type ManifestSummary, type WireManifest } from "@backspin/core/manifest";
 import { DEFAULT_RETENTION } from "@backspin/core/retention";
 import type { Env } from "./env.ts";
 import { IMAGE, ImageDisk, distroBytes } from "./image.ts";
-import { DEFAULT_MEMORY_MIB, DISK_CHUNK, MEMORY_CHUNK, dataDiskTemplate, startKernel, type Vm } from "./kernel.ts";
+import { DEFAULT_MEMORY_MIB, DISK_CHUNK, MEMORY_CHUNK, asKernelRestore, dataDiskTemplate, startKernel, type Vm } from "./kernel.ts";
 import { socketsBackend } from "./net.ts";
 import { OpQueue } from "./queue.ts";
 import { r2PackStore } from "./r2-packs.ts";
@@ -90,7 +91,7 @@ const SNAP_RETRIES = 5;
 // Each prompt runs the bs-prompt host command, so the host knows a command just finished.
 const PROMPT_HOOK = `case "$PS1" in *bs-prompt*) ;; *) PS1='$(bs-prompt)'"$PS1" ;; esac`;
 
-export const DEFAULTS = { checkpointIntervalMs: 30_000, idleMs: 300_000 };
+const DEFAULTS = { checkpointIntervalMs: 30_000, idleMs: 300_000 };
 
 function clip(s: string): string {
 	return s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) : s;
@@ -214,11 +215,12 @@ export class Machine extends DurableObject<Env> {
 		const net = socketsBackend((msg) => log.log("net.error", { error: msg }, "warn"));
 		const common = {
 			memoryMiB: cfg.memoryMiB,
-			distro: distro as never,
+			distro,
 			commands: { "bs-prompt": () => this.onPrompt() },
 			onDiskError: (i: number, e: unknown) => log.log("disk.error", { disk: i, error: String(e) }, "error"),
 		};
 		const t0 = performance.now();
+		let fresh = !manifest;
 		if (manifest) {
 			const host = JSON.parse(manifest.host) as { monotonicMs?: number; devices?: { network?: unknown } };
 			this.store.setMeta("mono0", String((host.monotonicMs ?? 0) - manifest.uptimeMs));
@@ -228,7 +230,7 @@ export class Machine extends DurableObject<Env> {
 			try {
 				// unkernel restores only onto the devices the snapshot had; older checkpoints have no network.
 				const withNet = host.devices?.network !== undefined ? { net } : {};
-				this.vm = await startKernel({ ...common, ...withNet, restore: restorableSnapshot(this.store, manifest) as never, disks: [this.disk as never] });
+				this.vm = await startKernel({ ...common, ...withNet, restore: asKernelRestore(restorableSnapshot(this.store, manifest)), disks: [this.disk] });
 				this.store.setMeta("head", manifest.id);
 				this.store.setMeta("restore_target", "");
 				this.forgetJobsAfter(manifest.createdMs);
@@ -238,21 +240,34 @@ export class Machine extends DurableObject<Env> {
 				log.log("machine.restore_failed", { checkpoint: manifest.id, error: String(e) }, "warn");
 				this.disk = this.makeDisk(tpl, new Map(manifest.disk.entries), manifest.disk.gen);
 				this.store.setMeta("mono0", String(performance.now()));
-				this.vm = await startKernel({ ...common, net, disks: [this.disk as never] });
+				this.vm = await startKernel({ ...common, net, disks: [this.disk] });
 				await this.waitReady();
+				// The cold boot becomes the new head, so later restarts do not retry the unrestorable snapshot.
+				this.store.setMeta("head", manifest.id);
+				this.store.setMeta("restore_target", "");
+				this.forgetJobsAfter(manifest.createdMs);
+				fresh = true;
 			}
 		} else {
 			this.disk = this.makeDisk(tpl, this.store.headMap(), Number(this.store.getMeta("disk_gen") ?? "0"));
 			this.store.setMeta("mono0", String(performance.now()));
-			this.vm = await startKernel({ ...common, net, disks: [this.disk as never] });
+			this.vm = await startKernel({ ...common, net, disks: [this.disk] });
 			await this.waitReady();
 			log.log("machine.boot", { memoryMiB: cfg.memoryMiB });
 		}
-		void this.vm.exited.then((r) => log.log("machine.exited", { kind: String(r.kind), reason: String(r.reason ?? "") }, "warn"));
+		const vm = this.vm;
+		void vm.exited.then((r) => {
+			if (this.vm !== vm) return;
+			log.log("machine.exited", { kind: String(r.kind), reason: String(r.reason ?? "") }, "warn");
+			// poweroff, reboot or a kernel panic: a fresh object resumes from the latest checkpoint on the next call.
+			this.vm = null;
+			this.disk = null;
+			this.ctx.abort("kernel exited");
+		});
 		this.lastCheckpointMs = Date.now();
 		log.log("machine.ready", { bootMs: Math.round(performance.now() - t0), restored: !!manifest });
 		await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
-		if (!manifest) await this.checkpointNow(trace, "boot", null);
+		if (fresh) await this.checkpointNow(trace, "boot", null);
 	}
 
 	private makeDisk(tpl: Awaited<ReturnType<typeof dataDiskTemplate>>, map: Map<number, string>, gen: number): ChunkedDisk {
@@ -278,19 +293,18 @@ export class Machine extends DurableObject<Env> {
 		const vm = this.vm;
 		if (!vm) return;
 		const r = await vm.exec("sh", ["-c", `printf '%s\n' ${shellQuote(PROMPT_HOOK)} > /etc/profile.d/kw-zz-backspin.sh`], { user: "root", timeout: 60_000 });
-		if (r.exitCode !== 0) throw new MachineError(500, `guest did not answer: ${r.stderr}`);
+		if (r.exitCode !== 0) throw new MachineError(500, `guest did not answer (exit ${r.exitCode})`);
 	}
 
 	private onPrompt(): string {
 		if (this.promptDirty && Date.now() - this.lastCheckpointMs > PROMPT_DEBOUNCE_MS) {
 			this.promptDirty = false;
-			void this.checkpointNow("prompt", "prompt", null).catch(() => {});
+			void this.checkpointNow(`prompt-${Date.now().toString(36)}`, "prompt", null).catch(() => {});
 		}
 		return "";
 	}
 
-	/** Checkpoints the running machine without stopping it. */
-	/** With `analyze`, also reports how many 4/16/64/256 KiB units changed since the previous analyzed checkpoint. */
+	/** Checkpoints the running machine without stopping it. With `analyze`, also reports how many 4/16/64/256 KiB units changed since the previous analyzed checkpoint. */
 	async checkpoint(trace: string, reason: CheckpointReason = "manual", label: string | null = null, analyze = false): Promise<ManifestSummary & { churn?: Record<string, number> }> {
 		this.touch();
 		await this.ensureRunning(trace);
@@ -316,7 +330,7 @@ export class Machine extends DurableObject<Env> {
 						liveMemory: true,
 						dropCaches: false,
 						commitTimeoutMs: 120_000,
-						commit: async (snap: LiveSnapshot) => {
+						commit: async (snap: LiveSnapshot, signal: AbortSignal) => {
 							if (analyze) {
 								const next = pageFingerprints(snap.memory, snap.freePages);
 								if (this.prints) churn = churnBySize(this.prints, next);
@@ -324,7 +338,9 @@ export class Machine extends DurableObject<Env> {
 							}
 							manifest = await captureCheckpoint(this.store, snap, { size: disk.size, chunkSize: disk.chunkSize, gen: disk.gen, map: disk.map }, {
 								reason, label, parent: this.head(), chunkSize: MEMORY_CHUNK, monoOriginMs: Number(this.store.getMeta("mono0") ?? "0"),
-								diskBytesSince: since.bytes, diskChunksSince: since.chunks,
+								diskBytesSince: since.bytes, diskChunksSince: since.chunks, signal,
+								// A user's label marks a moment worth keeping past retention.
+								pinned: reason === "manual" && !!label,
 							});
 						},
 						hold: () => "continue",
@@ -361,22 +377,23 @@ export class Machine extends DurableObject<Env> {
 		return m;
 	}
 
-	/** Marks the checkpoint to resume from; restart() then swaps the kernel. */
-	async rewind(trace: string, target: { checkpoint?: string; atMs?: number }): Promise<ManifestSummary> {
-		const m = this.resolve(trace, target);
+	/**
+	 * Rewinds in place: records the checkpoint to resume from, then drops this
+	 * object, since a stopped kernel keeps its memory until the isolate dies.
+	 * The call itself fails with the reset; the next call restores.
+	 */
+	async rewind(trace: string, checkpoint: string): Promise<void> {
+		const m = this.resolve(trace, { checkpoint });
 		await this.queue.run(() => {
 			this.store.setMeta("restore_target", m.id);
 			this.store.setMeta("state", "running");
 		});
-		this.logger(trace).child({ checkpoint: m.id }).log("machine.rewind", { atMs: target.atMs ?? null });
-		return m;
+		await this.ctx.storage.sync();
+		this.logger(trace).child({ checkpoint: m.id }).log("machine.rewind", {});
+		this.ctx.abort("rewind");
 	}
 
-	/**
-	 * Drops this object's in-memory kernel. A stopped kernel keeps its memory
-	 * until the isolate dies, so a fresh object is the only clean way to boot
-	 * another one; the next call restores.
-	 */
+	/** Drops the in-memory kernel, as an eviction would; the next call resumes from the latest checkpoint. */
 	async restart(trace: string, reason: string): Promise<void> {
 		this.logger(trace).log("machine.restart", { reason });
 		this.ctx.abort(reason);
@@ -386,9 +403,10 @@ export class Machine extends DurableObject<Env> {
 	async exportCheckpoint(trace: string, id: string, opts: { pin?: boolean; diskOnly?: boolean } = {}): Promise<WireManifest> {
 		const m = this.store.getManifest(id);
 		if (!m) throw new MachineError(404, "no such checkpoint");
+		// Pinned before the slow publish, so an hourly GC meanwhile cannot drop it.
+		if (opts.pin) this.store.setPinned(id, true);
 		const hashes = opts.diskOnly ? manifestHashes({ memory: { ...m.memory, hashes: [] }, disk: m.disk }) : manifestHashes(m);
 		const { locations, packsWritten } = await publishChunks(this.store, r2PackStore(this.env.BLOBS), hashes);
-		if (opts.pin) this.store.setPinned(id, true);
 		this.logger(trace).child({ checkpoint: id }).log("checkpoint.export", { chunks: hashes.size, packsWritten, pin: !!opts.pin });
 		return toWire(opts.diskOnly ? { ...m, memory: { ...m.memory, hashes: [] } } : m, locations);
 	}
@@ -412,11 +430,13 @@ export class Machine extends DurableObject<Env> {
 	async startJob(trace: string, cmd: string): Promise<JobInfo> {
 		this.touch();
 		const vm = await this.ensureRunning(trace);
-		const id = `j${Date.now().toString(36)}`;
+		const id = `j${Date.now().toString(36)}${toHex(crypto.getRandomValues(new Uint8Array(3)))}`;
 		const cp = await this.checkpointNow(trace, "job", cmd.slice(0, 120));
-		const script = `mkdir -p ${JOB_DIR} && setsid sh -c ${shellQuote(`(${cmd}) > ${JOB_DIR}/${id}.log 2>&1; echo $? > ${JOB_DIR}/${id}.rc`)} < /dev/null > /dev/null 2>&1 &`;
+		// The command sits on lines of its own, so a trailing comment cannot swallow the redirects.
+		const inner = `echo $$ > ${JOB_DIR}/${id}.pid\n(\n${cmd}\n) > ${JOB_DIR}/${id}.log 2>&1\necho $? > ${JOB_DIR}/${id}.rc`;
+		const script = `mkdir -p ${JOB_DIR} && setsid sh -c ${shellQuote(inner)} < /dev/null > /dev/null 2>&1 &`;
 		const r = await vm.exec("sh", ["-c", script], { user: "root" });
-		if (r.exitCode !== 0) throw new MachineError(500, `job did not start: ${r.stderr}`);
+		if (r.exitCode !== 0) throw new MachineError(500, `job did not start (exit ${r.exitCode})`);
 		const job: JobInfo = { id, startedMs: Date.now(), done: false, exitCode: null };
 		this.store.setMeta("jobs", JSON.stringify([...this.jobs(), job]));
 		this.logger(trace).log("job.start", { job: id, checkpoint: cp.id });
@@ -446,15 +466,18 @@ export class Machine extends DurableObject<Env> {
 		const vm = this.vm;
 		const open = this.jobs().filter((j) => !j.done);
 		if (!vm || !open.length) return;
-		const r = await vm.exec("sh", ["-c", open.map((j) => `echo ${j.id} $(cat ${JOB_DIR}/${j.id}.rc 2>/dev/null)`).join(";")], { user: "root" });
+		// A job whose process is gone without an exit code (killed, out of memory) ends as lost (exit code null).
+		const probe = (j: JobInfo) => `f=${JOB_DIR}/${j.id}; if [ -s $f.rc ]; then echo ${j.id} $(cat $f.rc); elif [ -s $f.pid ] && ! kill -0 $(cat $f.pid) 2>/dev/null && [ ! -s $f.rc ]; then echo ${j.id} lost; fi`;
+		const r = await vm.exec("sh", ["-c", open.map(probe).join("\n")], { user: "root" });
 		const codes = new Map(r.stdout.trim().split("\n").map((l) => l.split(" ") as [string, string | undefined]));
 		let changed = false;
 		const all = this.jobs().map((j) => {
 			const rc = codes.get(j.id);
 			if (j.done || rc === undefined || rc === "") return j;
 			changed = true;
-			this.logger(trace).log("job.done", { job: j.id, exitCode: Number(rc) });
-			return { ...j, done: true, exitCode: Number(rc) };
+			const exitCode = rc === "lost" ? null : Number(rc);
+			this.logger(trace).log("job.done", { job: j.id, exitCode });
+			return { ...j, done: true, exitCode };
 		});
 		if (changed) this.store.setMeta("jobs", JSON.stringify(all));
 	}
@@ -474,7 +497,7 @@ export class Machine extends DurableObject<Env> {
 		const vm = await startKernel({
 			memoryMiB: DEFAULT_MEMORY_MIB,
 			cmdline: "console=hvc0 rdinit=/init kw.root=base",
-			disks: [new ImageDisk(image, "image") as never, ro(ma, "a") as never, ro(mb, "b") as never],
+			disks: [new ImageDisk(image, "image"), ro(ma, "a"), ro(mb, "b")],
 		});
 		try {
 			// Only paths an upper layer names can differ; each is compared in the two merged views.
@@ -509,7 +532,7 @@ export class Machine extends DurableObject<Env> {
 			}
 			let chunksChanged = 0;
 			for (const k of new Set([...ma.disk.entries.keys(), ...mb.disk.entries.keys()])) if (ma.disk.entries.get(k) !== mb.disk.entries.get(k)) chunksChanged++;
-			if (r.exitCode !== 0 || !entries.length) log.log("diff.script", { exitCode: r.exitCode, lines: r.stdout.split("\n").length, stderr: r.stderr.slice(0, 500) }, r.exitCode ? "warn" : "info");
+			if (r.exitCode !== 0 || !entries.length) log.log("diff.script", { exitCode: r.exitCode, lines: r.stdout.split("\n").length }, r.exitCode ? "warn" : "info");
 			log.log("diff.done", { entries: entries.length, chunksChanged });
 			return { entries: entries.sort((x, y) => x.path.localeCompare(y.path)), chunksChanged };
 		} finally {
@@ -574,11 +597,11 @@ export class Machine extends DurableObject<Env> {
 			return;
 		}
 		await this.pollJobs(trace).catch((e: unknown) => log.log("job.poll_failed", { error: String(e) }, "warn"));
-		if (this.store.getMeta("hydrate")) await this.hydrateStep(trace);
 		const busy = this.jobs().some((j) => !j.done);
 		const idle = !busy && now - this.lastActivityMs > cfg.idleMs;
 		// A failed tick is logged, not thrown: the next tick retries, and a thrown alarm would back off instead.
 		try {
+			if (this.store.getMeta("hydrate")) await this.hydrateStep(trace);
 			if (idle) {
 				await this.checkpointNow(trace, "idle", null);
 				this.store.setMeta("state", "sleeping");
@@ -614,8 +637,8 @@ export class Machine extends DurableObject<Env> {
 	}
 
 	private gc(trace: string): void {
-		const head = this.head();
-		const r = collect(this.store, DEFAULT_RETENTION, Date.now(), new Set(head ? [head] : []));
+		const protect = [this.head(), this.store.getMeta("restore_target")].filter((x): x is string => !!x);
+		const r = collect(this.store, DEFAULT_RETENTION, Date.now(), new Set(protect));
 		this.lastGcMs = Date.now();
 		this.logger(trace).log("gc.run", { ...r });
 	}

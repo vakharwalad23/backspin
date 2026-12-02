@@ -4,7 +4,7 @@ import type { ChunkLocation } from "./storage.ts";
 /** A chunk that reads as zeros: never stored. */
 export const ZERO_HASH = "0".repeat(HASH_BYTES * 2);
 
-export const CHECKPOINT_REASONS = ["boot", "manual", "exec", "periodic", "prompt", "idle", "job", "branch", "rewind"] as const;
+const CHECKPOINT_REASONS = ["boot", "manual", "exec", "periodic", "prompt", "idle", "job"] as const;
 export type CheckpointReason = (typeof CHECKPOINT_REASONS)[number];
 
 export function isCheckpointReason(v: unknown): v is CheckpointReason {

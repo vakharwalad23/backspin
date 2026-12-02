@@ -40,11 +40,17 @@ export function collect(store: MachineStore, policy: RetentionPolicy, nowMs: num
 
 /**
  * Mark-sweep over the shared tier's packs. `graceMs` spares recent uploads
- * that a transfer may not have recorded yet.
+ * that a transfer may not have recorded yet; `recheck` reads the live set
+ * again just before deleting, for packs a new share or branch reused while
+ * the sweep was listing.
  */
-export async function sweepPacks(packs: PackStore, live: ReadonlySet<string>, nowMs: number, graceMs: number): Promise<number> {
-	const dead: string[] = [];
+export async function sweepPacks(packs: PackStore, live: ReadonlySet<string>, nowMs: number, graceMs: number, recheck?: () => Promise<ReadonlySet<string>>): Promise<number> {
+	let dead: string[] = [];
 	for await (const { key, uploadedMs } of packs.list()) if (!live.has(key) && nowMs - uploadedMs > graceMs) dead.push(key);
+	if (recheck && dead.length) {
+		const now = await recheck();
+		dead = dead.filter((k) => !now.has(k));
+	}
 	for (let i = 0; i < dead.length; i += 1000) await packs.delete(dead.slice(i, i + 1000));
 	return dead.length;
 }

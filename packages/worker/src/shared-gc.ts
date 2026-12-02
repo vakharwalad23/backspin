@@ -26,6 +26,13 @@ async function* records(bucket: R2Bucket, prefix: string): AsyncGenerator<{ key:
  */
 export async function sweepShared(env: Env, log: Logger): Promise<void> {
 	const now = Date.now();
+	const live = await livePacks(env, now, true);
+	const deleted = await sweepPacks(r2PackStore(env.BLOBS), live, now, GRACE_MS, () => livePacks(env, now, false));
+	log.log("gc.shared", { live: live.size, deleted });
+}
+
+/** Packs named by unexpired shares and open transfers; `prune` also deletes the expired records. */
+async function livePacks(env: Env, now: number, prune: boolean): Promise<Set<string>> {
 	const live = new Set<string>();
 	const add = (w: WireManifest) => {
 		for (const [, pack] of w.locations ?? []) live.add(pack);
@@ -33,7 +40,7 @@ export async function sweepShared(env: Env, log: Logger): Promise<void> {
 	for await (const { key, value } of records(env.BLOBS, "shares/")) {
 		const r = value as { expiresMs: number | null; manifest: WireManifest };
 		if (r.expiresMs && now > r.expiresMs) {
-			await env.BLOBS.delete(key);
+			if (prune) await env.BLOBS.delete(key);
 			continue;
 		}
 		add(r.manifest);
@@ -41,10 +48,9 @@ export async function sweepShared(env: Env, log: Logger): Promise<void> {
 	for await (const { key, value } of records(env.BLOBS, "transfers/")) {
 		const r = value as WireManifest | { a: WireManifest; b: WireManifest; expiresMs: number };
 		if ("a" in r) {
-			if (now > r.expiresMs) await env.BLOBS.delete(key);
-			else [r.a, r.b].forEach(add);
+			if (now <= r.expiresMs) [r.a, r.b].forEach(add);
+			else if (prune) await env.BLOBS.delete(key);
 		} else add(r);
 	}
-	const deleted = await sweepPacks(r2PackStore(env.BLOBS), live, now, GRACE_MS);
-	log.log("gc.shared", { live: live.size, deleted });
+	return live;
 }

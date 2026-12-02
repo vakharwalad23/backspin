@@ -64,6 +64,15 @@ describe("gc", () => {
 		expect([...packs.data.keys()].sort()).toEqual([k(1), k(3)]);
 	}));
 
+	it("spares a pack that became live while the sweep was listing", () => withSql(async () => {
+		const packs = memoryPacks();
+		const k = `packs/${h(9)}`;
+		await packs.put(k, new Uint8Array([9]));
+		packs.data.get(k)!.uploadedMs = NOW - 7_200_000;
+		expect(await sweepPacks(packs, new Set(), NOW, 3_600_000, async () => new Set([k]))).toBe(0);
+		expect(packs.data.has(k)).toBe(true);
+	}));
+
 	it("drops shared-tier locations of chunks nothing needs any more", () => withSql((sql) => {
 		const store = new MachineStore(sql);
 		store.putChunk(h(1), new Uint8Array([1]));

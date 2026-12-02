@@ -82,7 +82,9 @@ backspin share m123 --ttl 60
 `POST /mcp` speaks MCP over Streamable HTTP (stateless), with the same
 bearer key. Tools: `machine_create`, `machine_list`, `exec`, `checkpoint`,
 `timeline`, `rewind`, `branch`, `diff`. Every `exec` checkpoints first and
-returns the checkpoint id, so an agent can undo any step with `rewind`.
+returns the checkpoint id, so an agent can undo its recent steps with
+`rewind` (retention keeps the newest 50 checkpoints, one per hour for a day
+and one per day for a month; label a checkpoint to keep it).
 
 ```json
 { "mcpServers": { "backspin": { "url": "https://backspin-dev.<account>.workers.dev/mcp",

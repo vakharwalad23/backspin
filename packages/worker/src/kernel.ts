@@ -1,6 +1,7 @@
 import { sparseTemplate, type DiskTemplate } from "@backspin/core/disk";
 import kernelModule from "unkernel/unkernel.wasm";
-import { bundledBoot, coreDevices, createKernelOn, readKwsparse, type CreateKernelOptions, type KernelInstance } from "unkernel/core";
+import type { RestorableSnapshot } from "@backspin/core/checkpoint";
+import { bundledBoot, coreDevices, createKernelOn, readKwsparse, type CreateKernelOptions, type KernelInstance, type KernelSnapshot } from "unkernel/core";
 
 export type Vm = KernelInstance;
 
@@ -27,4 +28,13 @@ export function dataDiskTemplate(): Promise<{ size: number; template: DiskTempla
 export function startKernel(opts: CreateKernelOptions): Promise<Vm> {
 	const platform = { defaultKernel: () => kernelModule, defaultMemoryMiB: () => DEFAULT_MEMORY_MIB, devices: coreDevices };
 	return createKernelOn(platform, { jit: false, ...opts });
+}
+
+/**
+ * A checkpoint as unkernel's restore option. Its host fields are a
+ * KernelSnapshot the SDK produced, kept as JSON; memoryBytes and fillMemory
+ * replace `memory` through the SDK patch (docs/tech-stack.md, item 6).
+ */
+export function asKernelRestore(s: RestorableSnapshot): KernelSnapshot {
+	return s as unknown as KernelSnapshot;
 }
