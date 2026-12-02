@@ -41,6 +41,21 @@ describe("MachineStore", () => {
 		expect(s.getManifest("new")?.kernel).toBe("0.3.0-x");
 	}));
 
+	it("releases pins set before pins were counted, except a user's label", () => withSql((sql) => {
+		const old = new MachineStore(sql);
+		old.putManifest(manifest("shared", 1, { pinned: true }));
+		old.putManifest(manifest("auto", 2, { reason: "periodic", pinned: true }));
+		old.putManifest(manifest("internal", 3, { label: "branch point", pinned: true }));
+		old.putManifest(manifest("mine", 4, { label: "before upgrade", pinned: true }));
+		old.putManifest(manifest("counted", 5));
+		old.addPin("counted", "share:s1");
+		sql.exec("DELETE FROM meta");
+		const s = new MachineStore(sql);
+		expect(s.listManifests().map((m) => [m.id, m.pinned])).toEqual([["shared", false], ["auto", false], ["internal", false], ["mine", true], ["counted", true]]);
+		s.putManifest(manifest("shared later", 6, { label: "shared", pinned: true }));
+		expect(new MachineStore(sql).listManifests().at(-1)?.pinned).toBe(true);
+	}));
+
 	it("round-trips manifests and finds the newest at or before a time", () => withSql((sql) => {
 		const s = new MachineStore(sql);
 		s.putManifest(manifest("a", 100));

@@ -81,6 +81,12 @@ export class MachineStore {
 		// Databases created before checkpoints recorded their kernel build.
 		if (!sql.exec("SELECT 1 AS x FROM pragma_table_info('manifests') WHERE name = 'kernel'").length)
 			sql.exec("ALTER TABLE manifests ADD COLUMN kernel TEXT NOT NULL DEFAULT ''");
+		// Before pins were counted, shares, branches, diffs and internal labels set the column for good; only a user's label keeps it.
+		// Their consumers read from the shared tier (records keep those packs), so releasing the source loses nothing they need.
+		if (!sql.exec("SELECT 1 AS x FROM meta WHERE key = 'pins_counted'").length) {
+			sql.exec("UPDATE manifests SET pinned = 0 WHERE pinned = 1 AND (reason != 'manual' OR label IS NULL OR label IN ('branch point', 'diff', 'shared'))");
+			sql.exec("INSERT INTO meta (key, value) VALUES ('pins_counted', '1')");
+		}
 	}
 
 	/** Whether `sql` already holds a machine; reading the catalog creates nothing. */
