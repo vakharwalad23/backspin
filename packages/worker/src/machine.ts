@@ -577,6 +577,11 @@ export class Machine extends DurableObject<Env> {
 		}
 	}
 
+	/** For the admin sweep: what this object is, without waking its kernel or creating storage. */
+	async adminInfo(_trace: string): Promise<{ stored: boolean; config: MachineConfig | null }> {
+		return { stored: this.exists(), config: this.configOrNull() };
+	}
+
 	async unpin(trace: string, ref: string): Promise<void> {
 		if (!this.configOrNull()) return;
 		this.store.removePins(ref);

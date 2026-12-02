@@ -14,6 +14,7 @@ own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
 | Route | Body / query | Returns |
 | --- | --- | --- |
 | `POST /v1/projects` (admin token) | `{ label? }` | `{ project, key }` |
+| `POST /v1/admin/sweep-objects` (admin token) | `{ ids: [64-hex DO ids], dryRun? (default true) }` | `[{ id, verdict: kept/orphan/empty, why, wiped }]` |
 | `GET /v1/machines` | | `[{ id, name, createdMs, parentMachine, parentCheckpoint }]` |
 | `POST /v1/machines` | `{ name?, memoryMiB? (48-96) }` | MachineInfo |
 | `GET /v1/machines/:id` | | MachineInfo |
@@ -69,7 +70,7 @@ trace id first.
   `checkpoint`, `timeline`, `resolve`, `rewind(checkpoint)` (resets the
   object once the target is durable, so the call itself fails), `restart`,
   `exportCheckpoint(id, {pinRef, diskOnly})`, `unpin(ref)`, `startJob`, `job`, `runGc`,
-  `diffDisks(a, b)`, `destroy`, `wipe`; `fetch` for the
+  `diffDisks(a, b)`, `adminInfo`, `destroy`, `wipe`; `fetch` for the
   terminal WebSocket (with `x-trace-id`).
 
 RPC keeps only an error's message, so Machine errors read `"[status]
