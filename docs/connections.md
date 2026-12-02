@@ -13,7 +13,10 @@ make 600 requests a minute, and each client address 20 share-fork or
 share-terminal requests a minute (429 beyond). WebSockets (browsers cannot set headers) offer the key
 as a subprotocol: `Sec-WebSocket-Protocol: backspin, bsk_...`; the server
 answers `backspin`. Every response has `x-trace-id`; a client may send its
-own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
+own (up to 32 chars). Errors are `{ "error": string, "trace": string }`;
+503 means the machine was reset during the call (or its disk failed): what
+it did since its latest checkpoint is gone, and the next call resumes from
+there.
 
 | Route | Body / query | Returns |
 | --- | --- | --- |
@@ -29,7 +32,7 @@ own (up to 32 chars). Errors are `{ "error": string, "trace": string }`.
 | `DELETE /v1/machines/:id` | | `{ ok }` |
 | `POST /v1/machines/:id/wake` | | MachineInfo |
 | `POST /v1/machines/:id/restart` | | MachineInfo (resumed from the latest checkpoint) |
-| `POST /v1/machines/:id/exec` | `{ cmd, stdin?, timeoutMs?, checkpoint? }` | `{ stdout, stderr, exitCode, signal, checkpoint, ms }` |
+| `POST /v1/machines/:id/exec` | `{ cmd, stdin?, timeoutMs?, checkpoint? }` | `{ stdout, stderr, exitCode, signal, checkpoint, ms }` (`ms` is the host's clock; on Cloudflare it moves only at I/O, so a CPU-bound command reports less than it took) |
 | `GET /v1/machines/:id/checkpoints` | | `[Checkpoint]` oldest first |
 | `POST /v1/machines/:id/checkpoints` | `{ label?, analyze? }` | Checkpoint (+ `churn`: units changed per chunk size since the last analyzed one) |
 | `POST /v1/machines/:id/rewind` | `{ checkpoint }` or `{ at }` (ms or ISO) | `{ checkpoint, machine }` |

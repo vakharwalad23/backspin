@@ -62,7 +62,8 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `terminal.open` | Machine | |
 | `machine.http` | Machine | a request through the port proxy: port, method, status (no path) |
 | `diff.done`, `diff.script` | helper Machine | `diff.script` when the helper's shell failed or found nothing |
-| `disk.error` | Machine | a block request failed |
+| `disk.error` | Machine | a block request failed (machines in worker threads; the SDK reports it) |
+| `disk.failed` | Machine | the data disk failed an operation and the guest got EIO; the object resets and the next call resumes from the latest checkpoint |
 | `net.error` | Machine | a guest TCP connection could not open (port only, no host) |
 | `machine.exited` | Machine | the kernel ended (kernel panic, wasm trap) |
 | `gc.run`, `gc.shared` | Machine, cron | manifests and chunks deleted |
@@ -88,7 +89,8 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | --- | --- | --- |
 | `request.error` 503 `checkpoint failed: snapshot: ... in flight` | the guest had I/O in flight five times in a row | retry; long-running `exec` calls hold vsock, prefer jobs |
 | `machine.restore_failed` with `saved by another kernel build` | unkernel was upgraded; old snapshots cannot resume | the machine cold-boots on the checkpoint's disk: files survive, processes do not |
-| `Durable Object reset because its code was updated` / `exceeded memory` | deploy, or two kernels in one 128 MB isolate | reads retry once by themselves (`request.retry_after_reset`); writes (exec, checkpoint, rewind) return the error, and the next call or tick resumes from the latest checkpoint. Frequent `exceeded memory` means machines are landing together: lower `memoryMiB` |
+| `Durable Object reset because its code was updated` / `exceeded memory` | a deploy or a platform update (it also happens with no deploy of ours), or two kernels in one 128 MB isolate | reads retry once by themselves (`request.retry_after_reset`); writes (exec, checkpoint, rewind) return 503 `the machine was reset during this call`, and the next call or tick resumes from the latest checkpoint. Frequent `exceeded memory` means machines are landing together: lower `memoryMiB` |
+| `disk.failed` and exec 503 `the machine's disk failed` | a reset object's storage rejected the guest's disk I/O, or a shared-tier read failed | nothing to repair: the object resets, the guest never checkpoints the failed state, and the next call resumes from the latest checkpoint; repeated on one branch means its packs are missing from the shared tier |
 | a deleted machine or expired fork logs `machine.resume` again | its deletion was not durable before the object reset | every abort now waits for `storage.sync()`; list the namespace's object ids with the Cloudflare API and `POST /v1/admin/sweep-objects` them |
 | `pack ... is missing from the shared tier` / `chunk ... is missing from pack` | a branch read a chunk after its pack was swept | should not happen while its `transfers/` record exists; check `gc.shared` timing |
 | `distro image ... is missing from R2` | image not uploaded | `images/upload-alpine.sh --remote` |

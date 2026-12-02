@@ -116,6 +116,8 @@ export class MachineEngine {
 	private readonly queue = new OpQueue();
 	private vm: Vm | null = null;
 	private disk: ChunkedDisk | null = null;
+	/** Set once the data disk failed an operation: the guest got EIO, so its state is no longer trustworthy. */
+	private diskFailure: string | null = null;
 	private booting: Promise<void> | null = null;
 	private lastActivityMs = Date.now();
 	private lastCheckpointMs = 0;
@@ -299,8 +301,24 @@ export class MachineEngine {
 		if (fresh) await this.checkpointNow(trace, "boot", null);
 	}
 
+	/**
+	 * A failed disk operation reaches the guest as EIO (a reset object's storage rejects everything; a
+	 * shared-tier read can fail): drop this object so the next call resumes from the latest checkpoint.
+	 */
+	private onDiskFailure(e: unknown): void {
+		if (this.diskFailure) return;
+		this.diskFailure = String(e);
+		this.logger("disk").log("disk.failed", { error: this.diskFailure }, "error");
+		void this.host.reset("disk failed").catch(() => {});
+	}
+
+	private requireDisk(): void {
+		if (this.diskFailure)
+			throw new MachineError(503, `the machine's disk failed (${this.diskFailure}); nothing since its latest checkpoint is kept, and the next call resumes from there`);
+	}
+
 	private makeDisk(tpl: DataTemplate, map: Map<number, string>, gen: number): ChunkedDisk {
-		return new ChunkedDisk({
+		return watchFailures(new ChunkedDisk({
 			name: "data",
 			identity: "backspin-data",
 			size: tpl.size,
@@ -315,7 +333,7 @@ export class MachineEngine {
 				this.sinceCheckpoint.chunks += s.newChunks;
 				if (s.chunks) this.sinceCheckpoint.flushes++;
 			},
-		});
+		}), (e) => this.onDiskFailure(e));
 	}
 
 	/** Waits for the guest's exec service and installs the prompt hook (kept on the data disk from then on). */
@@ -344,6 +362,7 @@ export class MachineEngine {
 	/** `keep` pins the checkpoint past retention: a user labelled it. */
 	private checkpointNow(trace: string, reason: CheckpointReason, label: string | null, analyze = false, keep = false): Promise<ManifestSummary & { churn?: Record<string, number> }> {
 		return this.queue.run(async () => {
+			this.requireDisk();
 			const vm = this.vm, disk = this.disk;
 			if (!vm || !disk) throw new MachineError(409, "machine is not running");
 			const log = this.logger(trace);
@@ -455,6 +474,7 @@ export class MachineEngine {
 			signal: AbortSignal.timeout(Math.min(req.timeoutMs ?? EXEC_TIMEOUT_MS, EXEC_TIMEOUT_MS)),
 		});
 		this.touch();
+		this.requireDisk();
 		this.logger(trace).log("machine.exec", { exitCode: r.exitCode, checkpoint: cp?.id ?? null });
 		return { stdout: clip(r.stdout), stderr: clip(r.stderr), exitCode: r.exitCode, signal: r.signal, checkpoint: cp?.id ?? null, ms: Date.now() - t0 };
 	}
@@ -741,6 +761,30 @@ export class MachineEngine {
 	async runGc(trace: string): Promise<void> {
 		await this.queue.run(() => this.gc(trace));
 	}
+}
+
+const DISK_OPS = new Set(["read", "write", "discard", "flush"]);
+
+/** The kernel turns a disk error into EIO without telling the host; this reports each one first. */
+function watchFailures(disk: ChunkedDisk, onError: (e: unknown) => void): ChunkedDisk {
+	return new Proxy(disk, {
+		get(target, prop) {
+			const v: unknown = Reflect.get(target, prop, target);
+			if (typeof v !== "function" || typeof prop !== "string" || !DISK_OPS.has(prop)) return v;
+			return (...args: unknown[]) => {
+				try {
+					const r: unknown = v.apply(target, args);
+					return r instanceof Promise ? r.catch((e: unknown) => {
+						onError(e);
+						throw e;
+					}) : r;
+				} catch (e) {
+					onError(e);
+					throw e;
+				}
+			};
+		},
+	});
 }
 
 /** Workers RPC keeps only an error's message, so the HTTP status rides in it: "[404] no such machine". */

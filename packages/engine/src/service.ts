@@ -23,7 +23,9 @@ export function asApiError(e: unknown): ApiError {
 	if (e instanceof ApiError) return e;
 	const msg = e instanceof Error ? e.message : String(e);
 	const m = /^\[(\d{3})\] (.*)$/s.exec(msg);
-	return m ? new ApiError(Number(m[1]), m[2] ?? "") : new ApiError(500, msg);
+	if (m) return new ApiError(Number(m[1]), m[2] ?? "");
+	if (isResetError(e)) return new ApiError(503, `the machine was reset during this call (${msg}); what it did since its latest checkpoint is gone, and the next call resumes from there`);
+	return new ApiError(500, msg);
 }
 
 /** The object was reset under the call (an out-of-memory isolate, a deploy): a read can safely run once more. */

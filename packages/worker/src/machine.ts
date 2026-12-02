@@ -27,7 +27,8 @@ function durableObjectHost(ctx: DurableObjectState, env: Env): MachineHost {
 		deleteAll: () => ctx.storage.deleteAll(),
 		// An abort discards writes still in flight, which once undid deletes and sleeps: sync first.
 		reset: async (reason) => {
-			await ctx.storage.sync();
+			// An object Cloudflare already reset rejects the sync; abort anyway so its kernel stops.
+			await ctx.storage.sync().catch(() => {});
 			ctx.abort(reason);
 			throw new Error("unreachable: aborted");
 		},
