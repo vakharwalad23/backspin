@@ -3,8 +3,10 @@
 - One package per boundary: `core` is runtime-agnostic and imports no
   Cloudflare, Node or browser API, except its thin storage adapters in
   `core/src/node` (node:sqlite, filesystem) and `core/src/cloudflare`
-  (structural, no runtime import). Bindings and Durable Objects live in
-  `worker`.
+  (structural, no runtime import). `engine` holds the machine logic, the
+  service and the router behind host interfaces (`MachineHost`,
+  `Directory`, `RouterHost`); `worker` and `node` only adapt a runtime to
+  them. Bindings and Durable Objects live in `worker`.
 - Storage and chunk stores sit behind the interfaces in
   `packages/core/src/storage.ts`; new backends implement them, callers
   never reach past them.

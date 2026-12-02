@@ -46,6 +46,25 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.4)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1))
 
+  packages/engine:
+    dependencies:
+      '@backspin/core':
+        specifier: workspace:*
+        version: link:../core
+      unkernel:
+        specifier: 0.3.0-261130-3ef745b
+        version: 0.3.0-261130-3ef745b(patch_hash=0762511817a1d0ab1025d33405b69709634ed0e3e2ce7f2c5c2a973b50be5059)
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.6
+    devDependencies:
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.4)(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2)(yaml@2.9.1))
+
   packages/web:
     devDependencies:
       '@types/node':
@@ -72,6 +91,9 @@ importers:
       '@backspin/core':
         specifier: workspace:*
         version: link:../core
+      '@backspin/engine':
+        specifier: workspace:*
+        version: link:../engine
       '@modelcontextprotocol/server':
         specifier: 2.4.0
         version: 2.4.0

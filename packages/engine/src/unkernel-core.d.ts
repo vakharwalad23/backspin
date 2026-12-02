@@ -9,7 +9,3 @@ declare module "unkernel/core" {
 	export const coreDevices: unknown;
 	export function createKernelOn(platform: Platform, opts: CreateKernelOptions): Promise<KernelInstance>;
 }
-declare module "*.wasm" {
-	const module: WebAssembly.Module;
-	export default module;
-}

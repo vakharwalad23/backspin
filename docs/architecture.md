@@ -18,7 +18,17 @@
             shares/  share records (manifest + expiry)
             transfers/  in-flight transfers (branch hydration, diff)
 
-`packages/core` holds everything that does not depend on Cloudflare:
+`packages/engine` holds the machine itself (`MachineEngine`: boot,
+restore, checkpoint, exec, jobs, diff, terminal, ticks), the service layer
+and the REST router, written against three interfaces: `MachineHost`
+(SQLite, the pack store, records, the image, starting a kernel, the
+network, alarms, wiping and resetting the machine's process),
+`Directory` (reaching machines, projects and records by name) and
+`RouterHost` (rate limits, static assets, terminal transport, MCP). The
+Worker is one set of adapters (Durable Objects, R2, `cloudflare:sockets`);
+a Node host is another.
+
+`packages/core` holds everything below that does not depend on any runtime:
 chunking, manifests, the SQLite schema, the chunked disk, checkpoint
 capture and restore, retention and GC. It talks to storage through a
 synchronous `Sql` interface (Durable Object SQLite or `node:sqlite`) and an

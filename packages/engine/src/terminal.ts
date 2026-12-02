@@ -1,4 +1,4 @@
-import type { Vm } from "./kernel.ts";
+import type { TerminalSocket, Vm } from "./host.ts";
 
 interface TerminalOptions {
 	cols: number;
@@ -21,19 +21,16 @@ function parseControl(s: string): Control | null {
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Number.isFinite(n) ? Math.floor(n) : lo));
 
 /**
- * A login shell on its own pty, bridged to a WebSocket. The guest's
+ * A login shell on its own pty, bridged to a terminal socket. The guest's
  * profile hook (machine.ts PROMPT_HOOK) reports each prompt to the host.
  */
-export async function attachTerminal(vm: Vm, ws: WebSocket, opts: TerminalOptions): Promise<void> {
+export async function attachTerminal(vm: Vm, socket: TerminalSocket, opts: TerminalOptions): Promise<void> {
 	const pty = await vm.spawn("/bin/sh", ["-l"], {
 		user: "root",
 		cols: clamp(opts.cols, 10, 500),
 		rows: clamp(opts.rows, 5, 200),
 	});
-	// workerd hands binary frames over as Blobs; a chain keeps input in order across their async reads.
-	let input: Promise<unknown> = Promise.resolve();
-	ws.addEventListener("message", (ev) => {
-		const data: unknown = ev.data;
+	socket.onMessage((data) => {
 		if (typeof data === "string") {
 			const c = parseControl(data);
 			if (c) {
@@ -42,19 +39,16 @@ export async function attachTerminal(vm: Vm, ws: WebSocket, opts: TerminalOption
 			}
 		}
 		opts.onInput();
-		input = input.then(async () => {
-			const bytes = typeof data === "string" ? data : data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : new Uint8Array(data as ArrayBuffer);
-			await pty.write(bytes);
-		}).catch(() => {});
+		void pty.write(data).catch(() => {});
 	});
-	ws.addEventListener("close", () => void pty.close());
+	socket.onClose(() => void pty.close());
 	void pty.output.pipeTo(new WritableStream({
 		write(chunk: Uint8Array) {
-			ws.send(chunk);
+			socket.send(chunk);
 		},
 	})).catch(() => {}).finally(() => {
 		try {
-			ws.close(1000, "shell ended");
+			socket.close(1000, "shell ended");
 		} catch {}
 	});
 }

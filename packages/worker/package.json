@@ -16,7 +16,8 @@
     "@modelcontextprotocol/server": "2.4.0",
     "agents": "0.34.1",
     "unkernel": "0.3.0-261130-3ef745b",
-    "zod": "^4.6.6"
+    "zod": "^4.6.6",
+    "@backspin/engine": "workspace:*"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.2",

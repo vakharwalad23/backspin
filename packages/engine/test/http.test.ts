@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { target } from "../src/index.ts";
+import { target } from "../src/router.ts";
 import { asApiError, isResetError } from "../src/service.ts";
 
 describe("request parsing", () => {

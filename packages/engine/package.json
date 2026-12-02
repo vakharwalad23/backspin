@@ -1,0 +1,22 @@
+{
+  "name": "@backspin/engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@backspin/core": "workspace:*",
+    "unkernel": "0.3.0-261130-3ef745b",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
