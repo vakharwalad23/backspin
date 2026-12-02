@@ -146,5 +146,6 @@ export function fromWire(w: WireManifest): Manifest {
 	if (!Array.isArray(w.disk?.entries) || !w.disk.entries.every(([k, h]) => Number.isInteger(k) && HEX32.test(h))) throw new Error("bad disk map");
 	if (w.locations && !w.locations.every(([h, p, o, l]) => HEX32.test(h) && /^packs\/[0-9a-f]{32}$/.test(p) && Number.isInteger(o) && Number.isInteger(l))) throw new Error("bad chunk locations");
 	const { locations: _l, ...m } = w;
-	return { ...m, disk: { ...w.disk, entries: new Map(w.disk.entries) } };
+	// Shares and branches recorded before checkpoints named their kernel build carry no `kernel`.
+	return { ...m, kernel: typeof w.kernel === "string" ? w.kernel : "", disk: { ...w.disk, entries: new Map(w.disk.entries) } };
 }

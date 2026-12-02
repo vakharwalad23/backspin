@@ -218,10 +218,6 @@ export class MachineStore {
 		return r ? summaryOf(r) : null;
 	}
 
-	setPinned(id: string, pinned: boolean): void {
-		this.sql.exec("UPDATE manifests SET pinned = ? WHERE id = ?", pinned ? 1 : 0, id);
-	}
-
 	/** `ref` names who needs the checkpoint ("share:<id>", "branch:<machine>"). */
 	addPin(checkpoint: string, ref: string): void {
 		this.sql.exec("INSERT OR IGNORE INTO pins (checkpoint, ref) VALUES (?, ?)", checkpoint, ref);

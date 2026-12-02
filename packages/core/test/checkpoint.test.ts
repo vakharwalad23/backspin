@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { captureCheckpoint, restorableSnapshot } from "../src/checkpoint.ts";
 import { ChunkSource, publishChunks } from "../src/chunks.ts";
 import { MachineStore } from "../src/machine-store.ts";
-import { fromWire, manifestHashes, toWire, wireLocations } from "../src/manifest.ts";
+import { fromWire, manifestHashes, toWire, wireLocations, type WireManifest } from "../src/manifest.ts";
 import { memoryPacks } from "./harness.ts";
 
 const CS = 65536;
@@ -102,5 +102,17 @@ describe("churn", () => {
 		const b = pageFingerprints(mem);
 		expect(churnBySize(a, b)).toEqual({ "4k": 2, "16k": 2, "64k": 2, "256k": 1 });
 		expect(churnBySize(b, b)["4k"]).toBe(0);
+	});
+});
+
+describe("wire manifests from before kernel versions", () => {
+	it("reads a manifest without a kernel field as an unknown build", () => {
+		const old = {
+			id: "c1", parent: null, createdMs: 1, uptimeMs: 0, reason: "manual", label: null,
+			memory: { bytes: 16384, chunkSize: 16384, hashes: ["a".repeat(32)] },
+			disk: { size: 65536, chunkSize: 65536, gen: 1, entries: [] },
+			host: "{}", bytesNew: 0, bytesTotal: 0, chunksNew: 0, chunksTotal: 0, pinned: false,
+		} as unknown as WireManifest;
+		expect(fromWire(old).kernel).toBe("");
 	});
 });
