@@ -75,7 +75,16 @@ const engine = kernel.then((module) => {
 	return new MachineEngine(host);
 });
 
-const terminals = new Map<number, { input?: (d: string | Uint8Array) => void; closed?: () => void }>();
+/** Input and a close that arrive while the machine boots wait here until the shell is attached. */
+interface Terminal {
+	input?: (d: string | Uint8Array) => void;
+	closed?: () => void;
+	early: Array<string | Uint8Array>;
+	ended: boolean;
+}
+const terminals = new Map<number, Terminal>();
+// A paste during boot fits in 4096 frames; beyond that, early input is dropped.
+const EARLY_FRAMES = 4096;
 
 // A thread for a name that holds no machine (an expired fork's link, a deleted machine) ends itself.
 function endIfEmpty(): void {
@@ -108,7 +117,7 @@ port.on("message", (m: ToThread) => {
 				return;
 			}
 			case "term-open": {
-				const t: { input?: (d: string | Uint8Array) => void; closed?: () => void } = {};
+				const t: Terminal = { early: [], ended: false };
 				terminals.set(m.sid, t);
 				const socket: TerminalSocket = {
 					send: (data) => post({ kind: "term-out", sid: m.sid, data }),
@@ -116,20 +125,32 @@ port.on("message", (m: ToThread) => {
 						terminals.delete(m.sid);
 						post({ kind: "term-closed", sid: m.sid });
 					},
-					onMessage: (fn) => void (t.input = fn),
-					onClose: (fn) => void (t.closed = fn),
+					onMessage: (fn) => {
+						t.input = fn;
+						for (const d of t.early.splice(0)) fn(d);
+					},
+					onClose: (fn) => {
+						t.closed = fn;
+						if (t.ended) fn();
+					},
 				};
 				await e.terminal(m.trace, socket, { cols: m.cols, rows: m.rows }).catch(() => socket.close());
 				endIfEmpty();
 				return;
 			}
-			case "term-in":
-				terminals.get(m.sid)?.input?.(m.data);
+			case "term-in": {
+				const t = terminals.get(m.sid);
+				if (t?.input) t.input(m.data);
+				else if (t && t.early.length < EARLY_FRAMES) t.early.push(m.data);
 				return;
-			case "term-close":
-				terminals.get(m.sid)?.closed?.();
+			}
+			case "term-close": {
+				const t = terminals.get(m.sid);
+				if (t) t.ended = true;
+				t?.closed?.();
 				terminals.delete(m.sid);
 				return;
+			}
 			default: {
 				const never: never = m;
 				throw new Error(`unknown message ${JSON.stringify(never)}`);

@@ -144,13 +144,22 @@ server.on("upgrade", (req, socket, head) => {
 		wss.handleUpgrade(req, socket, head, (ws) => {
 			ws.on("error", () => ws.terminate());
 			const url = new URL(upgrade.url);
+			// Listeners go on at once: frames sent while an old thread exits are kept for the new one.
+			let term: { input(data: string | Uint8Array): void; close(): void } | null = null;
+			const early: Array<string | Uint8Array> = [];
+			ws.on("message", (data, isBinary) => {
+				const d = isBinary ? new Uint8Array(data as Buffer) : (data as Buffer).toString();
+				if (term) term.input(d);
+				else early.push(d);
+			});
+			ws.on("close", () => term?.close());
 			void threads.terminal(target.machine, target.trace, { cols: Number(url.searchParams.get("cols") ?? 80), rows: Number(url.searchParams.get("rows") ?? 24) }, {
 				data: (bytes) => ws.send(bytes),
 				closed: () => ws.close(1000, "shell ended"),
-			}).then((term) => {
-				ws.on("message", (data, isBinary) => term.input(isBinary ? new Uint8Array(data as Buffer) : (data as Buffer).toString()));
-				ws.on("close", () => term.close());
-				if (ws.readyState !== ws.OPEN) term.close();
+			}).then((t) => {
+				term = t;
+				for (const d of early.splice(0)) t.input(d);
+				if (ws.readyState !== ws.OPEN) t.close();
 			}, () => ws.close(1011, "machine unavailable"));
 		});
 	}).catch(() => socket.destroy());
