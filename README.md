@@ -114,6 +114,64 @@ and one per day for a month; label a checkpoint to keep it).
 - Not for untrusted guests yet: a guest shares an isolate with the Worker's
   bindings, so an escape from the kernel would reach them.
 
+## Measured (backspin-dev, 2026-12-02)
+
+Client-side wall times from `packages/worker/scripts/e2e.ts`, run from
+India against the deployed Worker (so each call includes the round trip,
+~200 ms):
+
+| Operation | Time |
+| --- | --- |
+| create a machine (image fetch, cold boot, boot checkpoint) | 2.1-4.6 s |
+| warm `exec` (`true`), median of 5 | 216 ms |
+| manual checkpoint (48 MiB guest, running) | 0.5-2.5 s |
+| rewind in place (restore from chunks) | 0.7-1.0 s |
+| restart, resume from the latest checkpoint | 0.6-1.2 s |
+| branch (publish packs, new machine restores) | 8-10 s |
+| open a share fork | 3.2-3.4 s |
+| diff two moments (helper machine) | 5.8-6.5 s |
+| `apk add jq` over the guest network | 3.4-5.0 s |
+| long job, forced restart mid-run | 15-16 s of guest work lost (bound: 40 s) |
+
+Bytes written per checkpoint (memory in 16 KiB chunks plus disk chunks
+flushed since the last one), steady state:
+
+| Workload between checkpoints | Written | Checkpoint size | Dedupe ratio |
+| --- | --- | --- | --- |
+| idle, 5 s | 1.3 MB (81 chunks) | 19.4 MB | 14.8x |
+| one small `exec` | 4.7 MB | 19.6 MB | 4.1x |
+| 8 MB random write + `find /` | 25.7 MB | 62.9 MB | 2.4x |
+
+## Cost note
+
+Computed from the `cost` scenario (one machine, an `exec` every 10 s for
+305 s: 8 checkpoints, 3,614 SQLite rows plus 30 alarm rows, 62 MB
+written) and Workers Paid list prices of 2026-12-01: duration $12.50 per
+million GB-s (400,000 included per month), rows written $1.00 per million
+(50 million included), SQLite storage $0.20 per GB-month (5 GB included),
+requests $0.15 per million (1 million included).
+
+A **typical day** for one machine: two one-hour sessions of light use, each
+followed by the 5 minute idle tail before it sleeps (130 min awake), asleep
+the rest of the day.
+
+| Item | Per day | Per month | At list price |
+| --- | --- | --- | --- |
+| Duration: 7,800 s awake x 128 MB | 975 GB-s | 29,250 GB-s | $0.37 |
+| Rows written: 717/min active (checkpoint chunks, disk map, manifests, alarms), ~180/min idle | ~88,000 | ~2.6 M | $2.63 |
+| Requests: alarm ticks + API calls | ~1,500 | ~45,000 | $0.01 |
+| SQLite storage at steady state (retention x measured bytes per checkpoint; estimate) | | 0.3-1 GB | $0.06-0.20 |
+
+So about **$3 per machine-month at list price**, dominated by rows written,
+and **inside the Paid plan's included usage** for roughly 13 such machines
+(duration) or 19 (rows). A sleeping machine costs only its storage. A
+machine kept busy 24/7 is 324,000 GB-s, about $4.05 of duration per month,
+plus rows for its checkpoints. R2 is used only when sharing, branching or
+diffing: a branch writes a few 8 MB packs (Class A, $4.50 per million) and
+stores them until the transfer finishes. The biggest lever is the
+checkpoint interval: 60 s instead of 30 s roughly halves rows written, at
+the price of a 70 s instead of 40 s eviction-loss bound.
+
 ## License and credits
 
 backspin's own code is MIT.

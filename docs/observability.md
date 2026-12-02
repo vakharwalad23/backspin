@@ -46,7 +46,7 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `machine.rewind`, `machine.restart` | Machine | |
 | `machine.branch`, `share.create`, `share.revoke` | Worker | |
 | `machine.hydrated` | Machine | branch or fork no longer needs R2 |
-| `job.start`, `job.done`, `job.poll_failed` | Machine | |
+| `job.start`, `job.done`, `job.poll_failed` | Machine | `exitCode` null on `job.done`: the process vanished without an exit code (lost) |
 | `machine.resume` | Machine | alarm found no kernel (after eviction, deploy, abort) |
 | `machine.sleep` | Machine | idle checkpoint taken, writes synced, object aborted |
 | `tick.failed` | Machine | a periodic checkpoint, hydration step or GC failed; the next tick retries |
