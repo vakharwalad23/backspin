@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
-import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { setFlagsFromString } from "node:v8";
 import { DatabaseSync } from "node:sqlite";
@@ -14,6 +13,7 @@ import type { Directory, ProjectApi } from "@backspin/engine/directory";
 import { ProjectStore } from "@backspin/engine/project";
 import { handle, type RouterHost } from "@backspin/engine/router";
 import { sweepShared } from "@backspin/engine/shared-gc";
+import { toRequest } from "./http.ts";
 import { MachineThreads } from "./machines.ts";
 import { machineDb, machineNameOf, projectDb } from "./paths.ts";
 import type { GuestNet } from "./protocol.ts";
@@ -31,6 +31,8 @@ if (typeof (WebAssembly as { Suspending?: unknown }).Suspending !== "function") 
 const log = createLogger({ trace: "server" });
 const threads = new MachineThreads(DATA, GUEST_NET);
 
+const emptyProject = new ProjectStore(openSqlite(":memory:"));
+
 /** Project stores open on first use; a project that was never created gets no file until something writes it. */
 const projects = new Map<string, ProjectStore>();
 const WRITES = new Set(["createKey", "addMachine", "addShare"]);
@@ -44,10 +46,9 @@ function projectApi(id: string): ProjectApi {
 		projects.set(id, store);
 		return store;
 	};
-	const empty = new ProjectStore(openSqlite(":memory:"));
 	return new Proxy({} as ProjectApi, {
 		get: (_t, method: string) => async (...args: unknown[]) => {
-			const store = open(WRITES.has(method)) ?? empty;
+			const store = open(WRITES.has(method)) ?? emptyProject;
 			const fn = (store as unknown as Record<string, (...a: unknown[]) => unknown>)[method];
 			if (typeof fn !== "function") throw new Error(`no project method ${method}`);
 			return fn.apply(store, args);
@@ -62,6 +63,7 @@ const LIMITS = { key: 600, share: 20 } as const;
 const windows = new Map<string, { start: number; count: number }>();
 function allow(kind: "key" | "share", key: string): boolean {
 	const now = Date.now(), id = `${kind}:${key}`;
+	if (windows.size > 10_000) for (const [k, w] of windows) if (now - w.start >= 60_000) windows.delete(k);
 	const w = windows.get(id);
 	if (!w || now - w.start >= 60_000) {
 		windows.set(id, { start: now, count: 1 });
@@ -84,10 +86,13 @@ async function assets(req: Request): Promise<Response> {
 
 /** The router answers a terminal request with this 101 once it has checked the key; the upgrade handler then bridges it. */
 const terminalTargets = new WeakMap<Request, { machine: string; trace: string }>();
+/** The TCP peer of each request; proxies in front of this server would need their own trusted header. */
+const peers = new WeakMap<Request, string>();
 const host: RouterHost = {
 	dir,
 	adminTokenSha256: process.env.ADMIN_TOKEN_SHA256,
 	allow: async (kind, key) => allow(kind, key),
+	clientAddress: (req) => peers.get(req) ?? "unknown",
 	assets,
 	terminal: async (machine, req, trace) => {
 		if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("expected a websocket", { status: 426 });
@@ -96,22 +101,25 @@ const host: RouterHost = {
 	},
 };
 
-function toRequest(req: IncomingMessage, withBody: boolean): Request {
-	const headers = new Headers();
-	for (const [k, v] of Object.entries(req.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(", ") : v);
-	const method = req.method ?? "GET";
-	const body = withBody && method !== "GET" && method !== "HEAD" ? (Readable.toWeb(req) as ReadableStream<Uint8Array>) : null;
-	return new Request(`http://${req.headers.host ?? "localhost"}${req.url ?? "/"}`, { method, headers, body, duplex: "half" } as RequestInit);
-}
-
 async function respond(res: ServerResponse, r: Response): Promise<void> {
 	res.writeHead(r.status, Object.fromEntries(r.headers));
 	if (r.body) for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) res.write(chunk);
 	res.end();
 }
 
+function request(req: IncomingMessage, withBody: boolean): Request | null {
+	const r = toRequest(req, withBody);
+	if (r) peers.set(r, req.socket.remoteAddress ?? "unknown");
+	return r;
+}
+
 const server = createServer((req, res) => {
-	void handle(host, toRequest(req, true)).then((r) => respond(res, r)).catch((e: unknown) => {
+	const r = request(req, true);
+	if (!r) {
+		res.writeHead(400).end();
+		return;
+	}
+	void handle(host, r).then((out) => respond(res, out)).catch((e: unknown) => {
 		log.log("request.crash", { error: String(e) }, "error");
 		if (!res.headersSent) res.writeHead(500);
 		res.end();
@@ -120,23 +128,32 @@ const server = createServer((req, res) => {
 
 const wss = new WebSocketServer({ noServer: true, handleProtocols: (protocols) => (protocols.has("backspin") ? "backspin" : false) });
 server.on("upgrade", (req, socket, head) => {
-	const request = toRequest(req, false);
-	void handle(host, request).then((r) => {
-		const target = terminalTargets.get(request);
+	// Node removes its own error handler on upgrade; a reset socket would otherwise end the process.
+	socket.on("error", () => socket.destroy());
+	const upgrade = request(req, false);
+	if (!upgrade) {
+		socket.end("HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n");
+		return;
+	}
+	void handle(host, upgrade).then((r) => {
+		const target = terminalTargets.get(upgrade);
 		if (!target || r.status !== 200) {
 			socket.end(`HTTP/1.1 ${r.status} ${r.statusText || "error"}\r\nconnection: close\r\n\r\n`);
 			return;
 		}
 		wss.handleUpgrade(req, socket, head, (ws) => {
-			const url = new URL(request.url);
-			const term = threads.terminal(target.machine, target.trace, { cols: Number(url.searchParams.get("cols") ?? 80), rows: Number(url.searchParams.get("rows") ?? 24) }, {
+			ws.on("error", () => ws.terminate());
+			const url = new URL(upgrade.url);
+			void threads.terminal(target.machine, target.trace, { cols: Number(url.searchParams.get("cols") ?? 80), rows: Number(url.searchParams.get("rows") ?? 24) }, {
 				data: (bytes) => ws.send(bytes),
 				closed: () => ws.close(1000, "shell ended"),
-			});
-			ws.on("message", (data, isBinary) => term.input(isBinary ? new Uint8Array(data as Buffer) : (data as Buffer).toString()));
-			ws.on("close", () => term.close());
+			}).then((term) => {
+				ws.on("message", (data, isBinary) => term.input(isBinary ? new Uint8Array(data as Buffer) : (data as Buffer).toString()));
+				ws.on("close", () => term.close());
+				if (ws.readyState !== ws.OPEN) term.close();
+			}, () => ws.close(1011, "machine unavailable"));
 		});
-	});
+	}).catch(() => socket.destroy());
 });
 
 /** Machines whose alarm was pending when the server stopped wake up and carry on (jobs, periodic checkpoints). */
@@ -149,12 +166,16 @@ async function resumeMachines(): Promise<void> {
 	}
 	for (const f of files.filter((x) => x.endsWith(".sqlite"))) {
 		const name = machineNameOf(f);
-		const db = new DatabaseSync(machineDb(DATA, name), { readOnly: true });
 		try {
-			const pending = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'host_alarm'").get() && db.prepare("SELECT at FROM host_alarm").get();
-			if (pending) threads.resume(name);
-		} finally {
-			db.close();
+			const db = new DatabaseSync(machineDb(DATA, name), { readOnly: true });
+			try {
+				const pending = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'host_alarm'").get() && db.prepare("SELECT at FROM host_alarm").get();
+				if (pending) threads.resume(name);
+			} finally {
+				db.close();
+			}
+		} catch (e) {
+			log.log("server.resume_failed", { machine: name, error: String(e) }, "warn");
 		}
 	}
 }

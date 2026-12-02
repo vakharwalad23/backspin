@@ -11,7 +11,7 @@ afterAll(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true 
 
 describe("node host", () => {
 	it("keeps guests off private, loopback and link-local addresses", () => {
-		for (const ip of ["10.1.2.3", "127.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "not-an-ip"])
+		for (const ip of ["198.18.0.1", "192.0.0.8", "10.1.2.3", "127.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1", "not-an-ip"])
 			expect(isPrivateIPv4(ip)).toBe(true);
 		for (const ip of ["1.1.1.1", "151.101.194.132", "172.32.0.1", "100.128.0.1"]) expect(isPrivateIPv4(ip)).toBe(false);
 	});

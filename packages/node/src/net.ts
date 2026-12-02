@@ -7,15 +7,18 @@ export function isPrivateIPv4(ip: string): boolean {
 	const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip);
 	if (!m) return true;
 	const [a, b] = [Number(m[1]), Number(m[2])];
+	const c = Number(m[3]);
 	return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-		|| (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+		|| (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19))
+		|| (a === 192 && b === 0 && c === 0) || a >= 224;
 }
 
 /**
- * The guest's TCP, UDP and DNS through the host's own sockets (the SDK's
- * direct backend). On "public" names resolving to private addresses are
- * dropped and connections to them refused, so a guest cannot reach the
- * host's loopback or LAN.
+ * The guest's network through the host's own sockets (the SDK's direct
+ * backend). On "public" only TCP and DNS pass: names resolving to private
+ * addresses are dropped and connections to them refused, so a guest cannot
+ * reach the host's loopback or LAN. It can still reach the host's own
+ * public address; firewall it if services listen there.
  */
 export function guestNetwork(mode: GuestNet, onError: (msg: string) => void): NetBackend | undefined {
 	if (mode === "none") return undefined;
