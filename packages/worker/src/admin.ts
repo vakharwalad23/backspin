@@ -17,7 +17,14 @@ export interface SweptObject {
 export async function sweepObjects(env: Env, trace: string, log: Logger, ids: string[], dryRun: boolean): Promise<SweptObject[]> {
 	const out: SweptObject[] = [];
 	for (const id of ids) {
-		const stub = env.MACHINE.get(env.MACHINE.idFromString(id));
+		let doId: DurableObjectId;
+		try {
+			doId = env.MACHINE.idFromString(id);
+		} catch {
+			out.push({ id, verdict: "empty", why: "not an id of the Machine namespace", wiped: false });
+			continue;
+		}
+		const stub = env.MACHINE.get(doId);
 		const { stored, config } = await stub.adminInfo(trace);
 		let verdict: SweptObject["verdict"] = "kept", why = "";
 		if (!stored) {
