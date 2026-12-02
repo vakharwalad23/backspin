@@ -262,7 +262,7 @@ export class Machine extends DurableObject<Env> {
 			// poweroff, reboot or a kernel panic: a fresh object resumes from the latest checkpoint on the next call.
 			this.vm = null;
 			this.disk = null;
-			this.ctx.abort("kernel exited");
+			void this.abortDurably("kernel exited");
 		});
 		this.lastCheckpointMs = Date.now();
 		log.log("machine.ready", { bootMs: Math.round(performance.now() - t0), restored: !!manifest });
@@ -388,15 +388,24 @@ export class Machine extends DurableObject<Env> {
 			this.store.setMeta("restore_target", m.id);
 			this.store.setMeta("state", "running");
 		});
-		await this.ctx.storage.sync();
 		this.logger(trace).child({ checkpoint: m.id }).log("machine.rewind", {});
-		this.ctx.abort("rewind");
+		await this.abortDurably("rewind");
 	}
 
 	/** Drops the in-memory kernel, as an eviction would; the next call resumes from the latest checkpoint. */
 	async restart(trace: string, reason: string): Promise<void> {
 		this.logger(trace).log("machine.restart", { reason });
+		await this.abortDurably(reason);
+	}
+
+	/**
+	 * Resets the object only once its writes are durable: an abort discards
+	 * writes still in flight, which once undid deletes and sleeps.
+	 */
+	private async abortDurably(reason: string): Promise<never> {
+		await this.ctx.storage.sync();
 		this.ctx.abort(reason);
+		throw new Error("unreachable: aborted");
 	}
 
 	/** Publishes a checkpoint's chunks to the shared tier and returns its manifest. */
@@ -551,7 +560,7 @@ export class Machine extends DurableObject<Env> {
 	async wipe(_trace: string): Promise<void> {
 		await this.ctx.storage.deleteAlarm();
 		await this.ctx.storage.deleteAll();
-		this.ctx.abort("wiped");
+		await this.abortDurably("wiped");
 	}
 
 	override async fetch(req: Request): Promise<Response> {
@@ -600,6 +609,7 @@ export class Machine extends DurableObject<Env> {
 		const busy = this.jobs().some((j) => !j.done);
 		const idle = !busy && now - this.lastActivityMs > cfg.idleMs;
 		// A failed tick is logged, not thrown: the next tick retries, and a thrown alarm would back off instead.
+		let sleep = false;
 		try {
 			if (this.store.getMeta("hydrate")) await this.hydrateStep(trace);
 			if (idle) {
@@ -607,13 +617,15 @@ export class Machine extends DurableObject<Env> {
 				this.store.setMeta("state", "sleeping");
 				await this.ctx.storage.deleteAlarm();
 				log.log("machine.sleep", { idleMs: now - this.lastActivityMs });
-				this.ctx.abort("idle");
+				sleep = true;
 				return;
 			}
 			if (now - this.lastCheckpointMs >= cfg.checkpointIntervalMs) await this.checkpointNow(trace, busy ? "job" : "periodic", null);
 			if (now - this.lastGcMs >= GC_EVERY_MS) await this.runGc(trace);
 		} catch (e) {
 			log.log("tick.failed", { error: String(e) }, "warn");
+		} finally {
+			if (sleep) await this.abortDurably("idle");
 		}
 	}
 

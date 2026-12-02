@@ -48,7 +48,8 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `machine.hydrated` | Machine | branch or fork no longer needs R2 |
 | `job.start`, `job.done`, `job.poll_failed` | Machine | |
 | `machine.resume` | Machine | alarm found no kernel (after eviction, deploy, abort) |
-| `machine.sleep` | Machine | idle checkpoint taken, object aborted |
+| `machine.sleep` | Machine | idle checkpoint taken, writes synced, object aborted |
+| `tick.failed` | Machine | a periodic checkpoint, hydration step or GC failed; the next tick retries |
 | `machine.expired`, `machine.delete` | Machine | forks at TTL; deletes |
 | `machine.ttl` | Machine | fork or helper expiry time |
 | `terminal.open` | Machine | |
@@ -77,6 +78,7 @@ Machine DO -> core; search Workers Logs for `trace:<id>`.
 | `request.error` 503 `checkpoint failed: snapshot: ... in flight` | the guest had I/O in flight five times in a row | retry; long-running `exec` calls hold vsock, prefer jobs |
 | `machine.restore_failed` with `saved by another kernel build` | unkernel was upgraded; old snapshots cannot resume | the machine cold-boots on the checkpoint's disk: files survive, processes do not |
 | `Durable Object reset because its code was updated` / `exceeded memory` | deploy, or two kernels in one 128 MB isolate | the next tick resumes from the latest checkpoint |
+| a deleted machine or expired fork logs `machine.resume` again | its deletion was not durable before the object reset | every abort now waits for `storage.sync()`; objects deleted by builds before that may linger asleep |
 | `pack ... is missing from the shared tier` / `chunk ... is missing from pack` | a branch read a chunk after its pack was swept | should not happen while its `transfers/` record exists; check `gc.shared` timing |
 | `distro image ... is missing from R2` | image not uploaded | `images/upload-alpine.sh --remote` |
 | exec hangs then times out | guest waiting on input or deadlocked | `GET /jobs`, or rewind |
