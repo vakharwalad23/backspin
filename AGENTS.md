@@ -39,6 +39,11 @@ pnpm --filter backspin build && node packages/cli/dist/bin.js --help   # the CLI
 BACKSPIN_URL=... BACKSPIN_KEY=... node packages/web/scripts/smoke.ts   # web UI in headless Chrome (CHROME=path)
 ```
 
+CI (`.github/workflows/`): `ci.yml` runs `pnpm typecheck` and `pnpm test` on
+pushes and pull requests to dev and main; `e2e.yml` runs the end-to-end
+script against backspin-dev weekly or on demand (repository variable
+`BACKSPIN_URL`, secret `BACKSPIN_KEY` from a dedicated project).
+
 Local secrets go in `packages/worker/.dev.vars` (`ADMIN_TOKEN=...`), never
 in git; the deployment's come from `wrangler secret put ADMIN_TOKEN`.
 

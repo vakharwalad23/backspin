@@ -1,0 +1,41 @@
+name: e2e
+
+# Drives the deployed backspin-dev over REST, WebSocket and MCP (packages/worker/scripts/e2e.ts).
+# Weekly rather than nightly: a full run takes about 25 minutes of Actions time and real machines.
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: "Tests to run, space separated (empty: all)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency: e2e
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: end-to-end checks
+        env:
+          BACKSPIN_URL: ${{ vars.BACKSPIN_URL }}
+          BACKSPIN_KEY: ${{ secrets.BACKSPIN_KEY }}
+          TESTS: ${{ inputs.tests }}
+        # TESTS is word-split on purpose: it is a list of test names.
+        run: node packages/worker/scripts/e2e.ts $TESTS --out e2e-report.json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: e2e-report.json
+          if-no-files-found: ignore
