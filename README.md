@@ -99,10 +99,9 @@ reaches only those machines (it cannot create machines or manage keys);
 ## CLI
 
 `packages/cli` (Node 24, no dependencies; `pnpm --filter backspin build`,
-then `node packages/cli/dist/bin.js` or `npm link`). It is ready to publish
-as `backspin` on npm (the name is free as of 2026-12-02): `cd packages/cli
-&& npm publish` typechecks, tests and builds first, and ships only `dist/`
-and the LICENSE.
+then `node packages/cli/dist/bin.js` or `npm link`). It is not on npm yet;
+when it is, `cd packages/cli && npm publish` typechecks, tests and builds
+first, and ships only `dist/` and the LICENSE.
 
 ```sh
 backspin login https://backspin-dev.<account>.workers.dev bsk_...
